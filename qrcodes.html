@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Movar – QR codes para imprimir</title>
+  <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.min.js"></script>
+  <style>
+    @page { size: A4 portrait; margin: 8mm; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, sans-serif; color: #000; background: #e5e7eb; }
+    .toolbar { padding: 14px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; background: #0b1220; color: #fff; }
+    .toolbar button { font: inherit; font-weight: 700; padding: 8px 14px; border-radius: 10px; border: 0; background: #0284c7; color: #fff; cursor: pointer; }
+    .page {
+      width: 194mm; height: 280mm; margin: 10mm auto; background: #fff;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6mm;
+      page-break-after: always; break-after: page; position: relative;
+    }
+    .arrow { font-size: 26mm; line-height: 1; font-weight: 900; }
+    .front { font-size: 7mm; font-weight: 800; letter-spacing: 0.4mm; margin-top: -4mm; }
+    .qr { padding: var(--quiet); background: #fff; outline: 0.3mm dashed #9ca3af; }
+    .qr svg { display: block; shape-rendering: crispEdges; }
+    .id { font-size: 16mm; font-weight: 900; line-height: 1; }
+    .meta { font-size: 5mm; text-align: center; }
+    .tiny { font-size: 3.4mm; color: #4b5563; text-align: center; }
+    @media print { body { background: #fff; } .toolbar { display: none; } .page { margin: 0; } }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <b>Movar · QR codes</b>
+    <a href="?kit=1" style="color:#7dd3fc">Kit genérico K1–K8</a>
+    <a href="?" style="color:#7dd3fc">Prédio (plano seguro)</a>
+    <a href="?ids=3-Q3,3-Q2,3-Q1,4-Q1" style="color:#7dd3fc">Só a rota demo</a>
+    <span id="info"></span>
+    <button onclick="print()">Imprimir</button>
+    <span>Imprima em <b>100% / tamanho real</b> (sem "ajustar à página") e confira com a régua.</span>
+  </div>
+  <div id="pages"></div>
+  <script type="module">
+    import { prepareVenue } from './src/router.js';
+    const q = new URLSearchParams(location.search);
+    const venueFile = q.get('venue') || 'data/predio.json';
+    const onlyFloors = q.get('andares')?.split(',').map(Number);   // ex.: ?andares=2,3
+    const onlyIds = q.get('ids')?.toUpperCase().split(',');          // ex.: ?ids=3-Q3,4-Q1
+    const KIT = q.has('kit');
+    const kitVenue = () => ({ id: 'kit', name: 'Kit Movar', qrSizeM: 0.15, floors: [{ n: 0, label: 'QR genérico' }],
+      nodes: ['K1', 'K2', 'K3', 'K4', 'K5', 'K6', 'K7', 'K8'].map(id => ({ id, x: 0, z: 0, qr: true, floor: 0, label: 'mapeie qualquer local' })), edges: [] });
+    (KIT ? Promise.resolve(kitVenue()) : fetch(venueFile).then(r => r.json())).then(raw => {
+      const v = prepareVenue(raw);
+      const sizeMm = Math.round((v.qrSizeM || 0.15) * 1000);
+      const qrs = v.qrs.filter(n => (!onlyFloors || onlyFloors.includes(n.floor)) && (!onlyIds || onlyIds.includes(n.id)));
+      document.getElementById('info').textContent = `${v.name} · ${qrs.length} QR · lado ${sizeMm / 10} cm` + (onlyFloors ? ` · andares ${onlyFloors.join(', ')}` : '');
+      const out = [];
+      for (const n of qrs) {
+        const payload = `MOVAR:${v.id}:${n.id}`;
+        const qr = qrcode(0, 'M');
+        qr.addData(payload); qr.make();
+        const N = qr.getModuleCount();
+        let rects = '';
+        for (let r = 0; r < N; r++) for (let c = 0; c < N; c++) if (qr.isDark(r, c)) rects += `<rect x="${c}" y="${r}" width="1.02" height="1.02"/>`;
+        const quiet = (sizeMm / N) * 3;
+        out.push(`
+          <section class="page">
+            <div class="arrow">↑</div>
+            <div class="front">${n.arrowHint ? 'APONTE PARA: ' + n.arrowHint : 'FRENTE'}</div>
+            <div class="qr" style="--quiet:${quiet.toFixed(1)}mm">
+              <svg viewBox="0 0 ${N} ${N}" style="width:${sizeMm}mm;height:${sizeMm}mm">${rects}</svg>
+            </div>
+            <div class="id">${n.id}</div>
+            <div class="meta"><b>${v.floorLabel(n.floor)}</b> · ${n.label || ''} · ${v.name}</div>
+            <div class="tiny">${KIT ? 'QR genérico do kit: cole no chão onde quiser um ponto e registre no modo "Mapear um local". Depois de mapear, não mova o QR.'
+              : `Cole no chão, bem plano, com a seta ↑ apontando para: <b>${n.arrowHint || 'a direção do mapa'}</b>. Se o QR ficar girado, as setas do AR saem giradas também.`}<br>
+              O quadrado preto do QR deve medir exatamente ${sizeMm / 10} cm de lado. Conteúdo: ${payload}</div>
+          </section>`);
+      }
+      document.getElementById('pages').innerHTML = out.join('');
+    }).catch(e => { document.getElementById('pages').textContent = 'Erro ao carregar ' + venueFile + ': ' + e.message; });
+  </script>
+</body>
+</html>

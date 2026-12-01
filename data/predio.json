@@ -1,0 +1,711 @@
+{
+  "id": "predio",
+  "name": "Prédio",
+  "_comment": "Hall dos andares 1 a 3 (o layout se repete). Medido em passos (~0,5 m/passo): corredor 8,4 m, bloco da escada 3,5 m. Portas pelo desenho à mão (escalado para 8,4 m): x1 3,9 m, x2 5,0 m, x3 6,8 m, x4 7,7 m. Metros: origem na parede oposta à janela, -z = para a janela, +x = lado dos aptos x1/x3. Escada: a do canto sobe; a colada no x1 chega do andar de baixo. QRs com a seta FRENTE para a janela (headingDeg 0). Largura do corredor (1,4 m) e fundo do bloco da escada (1,3 m) são estimados.",
+  "qrSizeM": 0.15,
+  "startFloor": 3,
+  "floors": [
+    {
+      "n": 0,
+      "label": "Térreo",
+      "viewRot": 1.5708,
+      "rot3d": 90
+    },
+    {
+      "n": 1,
+      "label": "1º andar",
+      "apts": [
+        "11",
+        "12",
+        "13",
+        "14"
+      ],
+      "viewRot": 1.5708
+    },
+    {
+      "n": 2,
+      "label": "2º andar",
+      "apts": [
+        "21",
+        "22",
+        "23",
+        "24"
+      ],
+      "viewRot": 1.5708
+    },
+    {
+      "n": 3,
+      "label": "3º andar",
+      "apts": [
+        "31",
+        "32",
+        "33",
+        "34"
+      ],
+      "viewRot": 1.5708
+    },
+    {
+      "n": 4,
+      "label": "4º andar",
+      "viewRot": 1.5708
+    }
+  ],
+  "layout": {
+    "floors": [
+      1,
+      2,
+      3
+    ],
+    "nodes": [
+      {
+        "id": "CE",
+        "x": 0.0,
+        "z": -0.6
+      },
+      {
+        "id": "ESC",
+        "x": 0.55,
+        "z": -0.6,
+        "label": "Escada que sobe (canto)"
+      },
+      {
+        "id": "Q1",
+        "x": 0.0,
+        "z": -1.6,
+        "qr": true,
+        "headingDeg": 0,
+        "label": "Escadaria",
+        "arrowHint": "JANELA"
+      },
+      {
+        "id": "CB",
+        "x": 0.0,
+        "z": -3.0
+      },
+      {
+        "id": "B",
+        "x": 0.55,
+        "z": -3.0,
+        "label": "Escada que chega de baixo (ao lado do x1)"
+      },
+      {
+        "id": "C1",
+        "x": 0.0,
+        "z": -3.9
+      },
+      {
+        "id": "C2",
+        "x": 0.0,
+        "z": -5.0
+      },
+      {
+        "id": "Q2",
+        "x": 0.0,
+        "z": -5.9,
+        "qr": true,
+        "headingDeg": 0,
+        "label": "Meio do hall",
+        "arrowHint": "JANELA"
+      },
+      {
+        "id": "C3",
+        "x": 0.0,
+        "z": -6.8
+      },
+      {
+        "id": "C4",
+        "x": 0.0,
+        "z": -7.7
+      },
+      {
+        "id": "Q3",
+        "x": 0.0,
+        "z": -8.05,
+        "qr": true,
+        "headingDeg": 0,
+        "label": "Janela",
+        "arrowHint": "JANELA"
+      },
+      {
+        "id": "D1",
+        "x": 0.55,
+        "z": -3.9
+      },
+      {
+        "id": "D2",
+        "x": -0.55,
+        "z": -5.0
+      },
+      {
+        "id": "D3",
+        "x": 0.55,
+        "z": -6.8
+      },
+      {
+        "id": "D4",
+        "x": -0.55,
+        "z": -7.7
+      }
+    ],
+    "edges": [
+      {
+        "a": "CE",
+        "b": "ESC"
+      },
+      {
+        "a": "CE",
+        "b": "Q1"
+      },
+      {
+        "a": "Q1",
+        "b": "CB"
+      },
+      {
+        "a": "CB",
+        "b": "B"
+      },
+      {
+        "a": "CB",
+        "b": "C1"
+      },
+      {
+        "a": "C1",
+        "b": "C2"
+      },
+      {
+        "a": "C2",
+        "b": "Q2"
+      },
+      {
+        "a": "Q2",
+        "b": "C3"
+      },
+      {
+        "a": "C3",
+        "b": "C4"
+      },
+      {
+        "a": "C4",
+        "b": "Q3"
+      },
+      {
+        "a": "C1",
+        "b": "D1"
+      },
+      {
+        "a": "C2",
+        "b": "D2"
+      },
+      {
+        "a": "C3",
+        "b": "D3"
+      },
+      {
+        "a": "C4",
+        "b": "D4"
+      }
+    ],
+    "stairs": [
+      {
+        "from": "ESC",
+        "to": "B",
+        "tags": [
+          "escada"
+        ],
+        "lenM": 6
+      }
+    ],
+    "destinations": [
+      {
+        "id": "ap1",
+        "node": "D1",
+        "apt": 0,
+        "name": "Apto {apt}",
+        "icon": "🚪",
+        "desc": "Porta à direita, colada na escada"
+      },
+      {
+        "id": "ap2",
+        "node": "D2",
+        "apt": 1,
+        "name": "Apto {apt}",
+        "icon": "🚪",
+        "desc": "Porta à esquerda"
+      },
+      {
+        "id": "ap3",
+        "node": "D3",
+        "apt": 2,
+        "name": "Apto {apt}",
+        "icon": "🚪",
+        "desc": "Porta à direita"
+      },
+      {
+        "id": "ap4",
+        "node": "D4",
+        "apt": 3,
+        "name": "Apto {apt}",
+        "icon": "🚪",
+        "desc": "Porta à esquerda, perto da janela"
+      }
+    ],
+    "walls": [
+      [
+        [
+          -0.7,
+          0.0
+        ],
+        [
+          -0.7,
+          -8.4
+        ],
+        [
+          0.7,
+          -8.4
+        ],
+        [
+          0.7,
+          -3.5
+        ]
+      ],
+      [
+        [
+          0.7,
+          -1.0
+        ],
+        [
+          0.7,
+          -2.6
+        ]
+      ],
+      [
+        [
+          0.7,
+          -3.5
+        ],
+        [
+          2.0,
+          -3.5
+        ],
+        [
+          2.0,
+          0.0
+        ],
+        [
+          -0.7,
+          0.0
+        ]
+      ]
+    ],
+    "areas": [
+      {
+        "name": "Escada",
+        "x": 1.35,
+        "z": -1.8
+      },
+      {
+        "name": "janela",
+        "x": 0.0,
+        "z": -8.75
+      }
+    ]
+  },
+  "_comment0": "Térreo (desenho à mão da entrada): porta dupla na parede curta, escadinha na metade de baixo do hall subindo para a frente (degrau), trecho reto até a parede do fundo e, no canto, a escada que sobe e vira à esquerda até o 1º andar. Referencial: -z = da porta para dentro, -x = lado da escada. Comprimento (~8 m = largura do prédio, falta medir em passos) e fundo do hall (~2,2 m) estimados pela proporção do desenho.",
+  "_comment4": "4º andar (desenho à mão): hall com a escada chegando por baixo, à esquerda (lado do AP41). Depósito: porta na parede do fundo do hall. AP41: porta na parede de baixo, ~2,5 m. Terraço (varal): porta no fim do hall. Mesmo referencial dos andares 1–3 (-z = para o terraço, +x = lado do AP41). Comprimento ~4,6 m (croqui) e largura ~1,6 m (proporção do desenho) são estimados.",
+  "nodes": [
+    {
+      "id": "0-DOOR",
+      "floor": 0,
+      "x": 0.3,
+      "z": -0.1,
+      "label": "Porta dupla de entrada"
+    },
+    {
+      "id": "0-Q1",
+      "floor": 0,
+      "x": 0.45,
+      "z": -1.5,
+      "qr": true,
+      "headingDeg": 0,
+      "label": "Entrada",
+      "arrowHint": "FUNDO DO HALL"
+    },
+    {
+      "id": "0-S1",
+      "floor": 0,
+      "x": 0.45,
+      "z": -3.9,
+      "label": "Pé da escadinha"
+    },
+    {
+      "id": "0-S2",
+      "floor": 0,
+      "x": 0.45,
+      "z": -5.9,
+      "label": "Topo da escadinha"
+    },
+    {
+      "id": "0-Q2",
+      "floor": 0,
+      "x": 0.2,
+      "z": -6.4,
+      "qr": true,
+      "headingDeg": 0,
+      "label": "Antes da escada",
+      "arrowHint": "FUNDO DO HALL"
+    },
+    {
+      "id": "0-C",
+      "floor": 0,
+      "x": -0.6,
+      "z": -7.1
+    },
+    {
+      "id": "0-ESC",
+      "floor": 0,
+      "x": -1.1,
+      "z": -7.1,
+      "label": "Escada para o 1º"
+    },
+    {
+      "id": "4-ESC",
+      "floor": 4,
+      "x": 0.6,
+      "z": -0.6,
+      "label": "Saída da escada"
+    },
+    {
+      "id": "4-M0",
+      "floor": 4,
+      "x": 0.0,
+      "z": -0.6
+    },
+    {
+      "id": "4-Q1",
+      "floor": 4,
+      "x": 0.0,
+      "z": -1.6,
+      "qr": true,
+      "headingDeg": 0,
+      "label": "Topo da escada",
+      "arrowHint": "TERRAÇO"
+    },
+    {
+      "id": "4-C41",
+      "floor": 4,
+      "x": 0.0,
+      "z": -2.5
+    },
+    {
+      "id": "4-D41",
+      "floor": 4,
+      "x": 0.65,
+      "z": -2.5
+    },
+    {
+      "id": "4-DEP",
+      "floor": 4,
+      "x": 0.0,
+      "z": -0.1
+    },
+    {
+      "id": "4-VAR",
+      "floor": 4,
+      "x": 0.0,
+      "z": -4.5
+    }
+  ],
+  "edges": [
+    {
+      "a": "0-DOOR",
+      "b": "0-Q1"
+    },
+    {
+      "a": "0-Q1",
+      "b": "0-S1"
+    },
+    {
+      "a": "0-S1",
+      "b": "0-S2",
+      "tags": [
+        "degrau"
+      ]
+    },
+    {
+      "a": "0-S2",
+      "b": "0-Q2"
+    },
+    {
+      "a": "0-Q2",
+      "b": "0-C"
+    },
+    {
+      "a": "0-C",
+      "b": "0-ESC"
+    },
+    {
+      "a": "3-ESC",
+      "b": "4-ESC",
+      "tags": [
+        "escada"
+      ],
+      "lenM": 6
+    },
+    {
+      "a": "4-ESC",
+      "b": "4-M0"
+    },
+    {
+      "a": "4-M0",
+      "b": "4-DEP"
+    },
+    {
+      "a": "4-M0",
+      "b": "4-Q1"
+    },
+    {
+      "a": "4-Q1",
+      "b": "4-C41"
+    },
+    {
+      "a": "4-C41",
+      "b": "4-D41"
+    },
+    {
+      "a": "4-C41",
+      "b": "4-VAR"
+    }
+  ],
+  "walls": [
+    {
+      "floor": 4,
+      "pts": [
+        [
+          -0.3,
+          0.0
+        ],
+        [
+          -0.8,
+          0.0
+        ],
+        [
+          -0.8,
+          -4.6
+        ],
+        [
+          -0.3,
+          -4.6
+        ]
+      ]
+    },
+    {
+      "floor": 4,
+      "pts": [
+        [
+          0.35,
+          -4.6
+        ],
+        [
+          0.8,
+          -4.6
+        ],
+        [
+          0.8,
+          -0.94
+        ]
+      ]
+    },
+    {
+      "floor": 4,
+      "pts": [
+        [
+          0.8,
+          -0.94
+        ],
+        [
+          1.6,
+          -0.94
+        ],
+        [
+          1.6,
+          0.72
+        ],
+        [
+          0.8,
+          0.72
+        ],
+        [
+          0.8,
+          0.0
+        ],
+        [
+          0.3,
+          0.0
+        ]
+      ]
+    },
+    {
+      "floor": 0,
+      "pts": [
+        [
+          -0.8,
+          0.0
+        ],
+        [
+          -1.1,
+          0.0
+        ],
+        [
+          -1.1,
+          -6.5
+        ]
+      ]
+    },
+    {
+      "floor": 0,
+      "pts": [
+        [
+          -1.1,
+          -7.75
+        ],
+        [
+          -1.1,
+          -8.0
+        ],
+        [
+          1.1,
+          -8.0
+        ],
+        [
+          1.1,
+          0.0
+        ],
+        [
+          0.73,
+          0.0
+        ]
+      ]
+    },
+    {
+      "floor": 0,
+      "pts": [
+        [
+          -0.24,
+          -3.9
+        ],
+        [
+          -0.24,
+          -5.9
+        ],
+        [
+          0.15,
+          -6.1
+        ],
+        [
+          1.1,
+          -5.9
+        ]
+      ]
+    },
+    {
+      "floor": 0,
+      "pts": [
+        [
+          -1.1,
+          -6.5
+        ],
+        [
+          -3.2,
+          -6.5
+        ],
+        [
+          -3.2,
+          -7.75
+        ],
+        [
+          -1.1,
+          -7.75
+        ]
+      ]
+    }
+  ],
+  "areas": [
+    {
+      "floor": 4,
+      "name": "Escada",
+      "x": 1.2,
+      "z": -0.1
+    },
+    {
+      "floor": 4,
+      "name": "Depósito",
+      "x": -1.35,
+      "z": -1.6
+    },
+    {
+      "floor": 4,
+      "name": "AP 41",
+      "x": 1.75,
+      "z": -3.0
+    },
+    {
+      "floor": 4,
+      "name": "Terraço",
+      "x": 0.0,
+      "z": -5.4
+    },
+    {
+      "floor": 0,
+      "name": "escadinha →",
+      "x": 0.8,
+      "z": -4.9
+    },
+    {
+      "floor": 0,
+      "name": "Escada ↑ 1º",
+      "x": -2.15,
+      "z": -7.1
+    },
+    {
+      "floor": 0,
+      "name": "porta dupla",
+      "x": 0.0,
+      "z": 0.45
+    }
+  ],
+  "destinations": [
+    {
+      "id": "saida",
+      "node": "0-DOOR",
+      "name": "Saída (rua)",
+      "icon": "🚶",
+      "desc": "Porta de entrada do prédio"
+    },
+    {
+      "id": "ap41",
+      "node": "4-D41",
+      "name": "Apto 41",
+      "icon": "🚪",
+      "desc": "Porta à direita, logo depois da escada"
+    },
+    {
+      "id": "varal",
+      "node": "4-VAR",
+      "name": "Terraço (varal)",
+      "icon": "👕",
+      "desc": "Porta no fim do hall, em frente à escada"
+    },
+    {
+      "id": "deposito",
+      "node": "4-DEP",
+      "name": "Depósito",
+      "icon": "📦",
+      "desc": "Porta no fundo do hall, à esquerda saindo da escada"
+    }
+  ],
+  "demo": {
+    "from": "3-Q3",
+    "to": "varal",
+    "label": "Janela do 3º andar → Terraço"
+  }
+}

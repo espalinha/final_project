@@ -1,0 +1,5 @@
+[
+  { "id": "predio", "name": "Prédio", "desc": "Térreo ao 4º andar · dados mock do MVP", "icon": "🏢", "file": "data/predio.json", "status": "ok" },
+  { "id": "poli-bienio", "name": "Poli – Biênio", "desc": "Escola Politécnica · USP", "icon": "🏛️", "status": "soon" },
+  { "id": "biblioteca", "name": "Biblioteca Central", "desc": "Campus Butantã", "icon": "📚", "status": "soon" }
+]

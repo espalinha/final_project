@@ -1,1014 +1,798 @@
 /* =====================================================================
-   Rota Acessível AR – Demo
-   Lucas (cadeirante) vai da Sala 2 (térreo) até a Sala 23 (2º andar)
-   usando somente elevador/rampas. Setas em AR no chão + minimapa WIM.
-
-   - WebXR "immersive-ar" (Chrome Android + ARCore): setas presas ao chão.
-   - Sem WebXR: "modo compatível" (vídeo da câmera + giroscópio, 3DoF).
-   - Cada QR code = um ponto de referência no prédio (posição + direção).
+   Movar – navegação em AR para qualquer local mapeado (MVP / POC).
+   Local de teste: prédio de apartamentos (dados mock em data/predio.json).
+   Posição: QR codes colados no chão. Entre um QR e outro, o ARCore rastreia.
+   Rotas com vários andares: navega um trecho (andar) por vez; na escada,
+   a pessoa lê o QR do novo andar e a rota continua de lá.
    ===================================================================== */
-import * as THREE from 'three';
+import { AR, mountRenderer } from './src/ar.js';
+import { prepareVenue, findRoute, instructionAt, fmtM } from './src/router.js';
+import { project, dist, headingOf } from './src/geo.js';
+import { Scanner, Cam, parseQR, poseFromCorners, loadJsQR } from './src/qr.js';
+import { drawPlan, drawNav } from './src/minimap.js';
+import { draw3D, attachOrbit } from './src/view3d.js';
+import { KIT, KIT_IDS, loadMapped, upsertMapped, deleteMapped, metaOf, buildVenue, simplify, slug } from './src/mapping.js';
 
-/* ----------------------------- CONFIG ------------------------------ */
 const params = new URLSearchParams(location.search);
-const CONFIG = {
-  EYE_HEIGHT: 1.40,       // altura do celular ao iniciar o AR (m) → chão em y = -1.40
-  ARROW_LIFT: 0.03,       // setas "ligeiramente acima" do chão (m)
-  ARROW_SPACING: 0.6,     // distância entre setas (m)
-  CORNER_RADIUS: 1.6,     // raio das curvas (m)
-  // URL da nossa API. Vazio = modo simulado (rota local).
-  // Também dá para passar na URL: ?api=https://minha-api.com/v1
-  API_BASE_URL: params.get('api') || '',
-  API_TIMEOUT_MS: 3000,
-  USER: { id: 'lucas', name: 'Lucas', profile: 'wheelchair' },
-  JSQR_URL: 'https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.min.js',
+const DEBUG = params.has('debug');
+const ARRIVE_M = 0.7, OFF_ROUTE_M = 1.5, WALK_SPEED = 0.9;
+const TAG_NAME = { escada: 'escada', degrau: 'degrau' };
+
+const S = {
+  venues: [], cache: {}, venue: null, dest: null, here: null, planFloor: null,
+  pref: localStorage.getItem('movar.pref') || 'accessible',
+  incam: params.get('incam') === '1' || localStorage.getItem('movar.incam') === '1',
+  xr: false, forceCompat: params.get('modo') === 'compat',
+  route: null, alt: null, leg: null,
+  nav: null,                // { startT, walked, qrs:Set, pos, along, lastDraw, projOk, seg }
+  view: localStorage.getItem('movar.view') || '3d', orbit: { yaw: -0.55 },
+  map: null,                // modo coleta: { name, n, points, trail, origin, pending, pose, lastDraw }
+  scan: { purpose: null, last: null, lastSeen: 0, scanning: false },
 };
-
-/* --------------------------- PRÉDIO (mock) ------------------------- */
-// Coordenadas do prédio em metros. Plano X/Z, -Z = "norte".
-// heading (graus): 0 = olhando para -Z, 90 = olhando para -X (vira à esquerda = positivo).
-const BUILDING = {
-  footprint: { minX: -2.5, maxX: 7.5, minZ: -12.5, maxZ: 1.5 },
-  floors: { 0: 'Térreo', 2: '2º andar' },
-  rooms: [
-    { label: 'Sala 2', floor: 0, x: 0, z: 0.6 },
-    { label: 'Sala 23', floor: 2, x: 0, z: -11.6 },
-  ],
-  elevator: { x: 5.9, z: -6 },
-  stairs: { x: -1.6, z: -8 },   // existe, mas é EVITADA
-};
-
-const DESTINATIONS = [
-  { id: 'sala-23', label: 'Sala 23', num: '23', floor: 2, floorLabel: '2º andar', desc: 'Laboratório de Inovação' },
-];
-
-function mockRoute(origin, destination) {
-  return {
-    routeId: 'mock-' + Date.now().toString(36),
-    origin, destination,
-    profile: 'wheelchair',
-    accessible: true,
-    avoid: ['stairs', 'steps', 'escalator'],
-    checkpoints: [
-      {
-        id: 1, place: 'Sala 2 · Térreo', floor: 0, pos: [0, 0], headingDeg: 0,
-        icon: '⬆️', title: 'Siga em frente pelo corredor',
-        sub: 'A curva fica a 4 m. Leia o QR 2 lá.',
-        near: 'Chegou na curva. Leia o QR 2.',
-        path: [[0, 0], [0, -4]],
-        end: { type: 'qr', label: 'QR 2 · curva' },
-      },
-      {
-        id: 2, place: 'Corredor – curva (térreo)', floor: 0, pos: [0, -4], headingDeg: 0,
-        icon: '↪️', title: 'Vire à direita até o elevador',
-        sub: 'Pegue o elevador para o 2º andar. Ao sair, leia o QR 3.',
-        near: 'Entre no elevador e aperte 2. Ao sair, leia o QR 3.',
-        path: [[0, -4], [0, -6], [5, -6]],
-        end: { type: 'elevator', label: '🛗 ELEVADOR → 2º' },
-      },
-      {
-        id: 3, place: 'Saída do elevador · 2º andar', floor: 2, pos: [5, -6], headingDeg: 90,
-        icon: '⬆️', title: 'Saia do elevador e siga em frente',
-        sub: 'A curva fica a 3 m. Leia o QR 4 lá.',
-        near: 'Chegou na curva. Leia o QR 4.',
-        path: [[5, -6], [2, -6]],
-        end: { type: 'qr', label: 'QR 4 · curva' },
-      },
-      {
-        id: 4, place: 'Corredor – curva (2º andar)', floor: 2, pos: [2, -6], headingDeg: 90,
-        icon: '↪️', title: 'Vire à direita até a Sala 23',
-        sub: 'A sala fica no fim do corredor. Leia o QR 5 na porta.',
-        near: 'Você chegou! Leia o QR 5 na porta.',
-        path: [[2, -6], [0, -6], [0, -11]],
-        end: { type: 'destination', label: '✅ SALA 23' },
-      },
-      { id: 5, place: 'Sala 23 · 2º andar', floor: 2, pos: [0, -11], headingDeg: 0, arrived: true },
-    ],
-  };
-}
-
-/* ------------------------------- API -------------------------------- */
-const API = {
-  base: CONFIG.API_BASE_URL.replace(/\/$/, ''),
-  status: 'mock',            // mock | online | offline
-  sessionId: (crypto.randomUUID && crypto.randomUUID()) || 'sess-' + Math.random().toString(36).slice(2),
-
-  async post(path, body) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), CONFIG.API_TIMEOUT_MS);
-    try {
-      const r = await fetch(this.base + path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: this.sessionId, userId: CONFIG.USER.id, timestamp: new Date().toISOString(), ...body }),
-        signal: ctrl.signal,
-      });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      const txt = await r.text();
-      return txt ? JSON.parse(txt) : {};
-    } finally {
-      clearTimeout(t);
-    }
-  },
-
-  setStatus(s) {
-    this.status = s;
-    const el = $('#apiBadge');
-    el.className = 'badge ' + s;
-    el.textContent = { mock: 'API: simulada', online: 'API: online', offline: 'API: offline · rota local' }[s];
-  },
-
-  async fire(path, body) {
-    if (!this.base) { console.info('[API simulada]', path, body); return null; }
-    try { const r = await this.post(path, body); this.setStatus('online'); return r; }
-    catch (e) { console.warn('[API]', path, e.message); this.setStatus('offline'); return null; }
-  },
-
-  // Pede a rota acessível. Se a API não responder, usa a rota local.
-  async requestRoute(origin, destination) {
-    const body = { origin, destination, profile: CONFIG.USER.profile, constraints: { avoid: ['stairs', 'steps'], prefer: ['elevator', 'ramp'] } };
-    const r = await this.fire('/navigation/route', body);
-    if (r && Array.isArray(r.checkpoints) && r.checkpoints.length) return r;
-    return mockRoute(origin, destination);
-  },
-  sendCheckpoint(cp, raw) {
-    return this.fire('/navigation/checkpoint', { checkpointId: cp.id, qr: raw, place: cp.place, floor: cp.floor });
-  },
-  sendPosition(p) {
-    if (this.status === 'online') this.fire('/navigation/position', p);
-  },
-  sendArrival(stats) {
-    return this.fire('/navigation/arrival', { destination: state.destination?.id, ...stats });
-  },
-};
-
-/* ------------------------------ ESTADO ------------------------------ */
-const state = {
-  destination: null,
-  route: null,
-  cpId: 0,
-  mode: null,            // 'xr' | 'fallback'
-  xrSupported: false,
-  session: null,
-  endingForScan: null,
-  done: false,
-};
-const currentCp = () => state.route?.checkpoints.find(c => c.id === state.cpId) || null;
 
 /* ------------------------------ HELPERS ----------------------------- */
 const $ = s => document.querySelector(s);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
+let currentScreen = 'screenHub';
 
 function showScreen(id) {
+  currentScreen = id || currentScreen;
   document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === id));
 }
-function showHud(on) { $('#hud').classList.toggle('hidden', !on); }
-
 let toastTimer;
-function toast(msg, ms = 2200) {
+function toast(msg, ms = 2400) {
   const t = $('#toast');
-  t.textContent = msg;
-  t.classList.remove('hidden');
+  t.textContent = msg; t.classList.remove('hidden');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.add('hidden'), ms);
 }
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const fmtTime = s => s < 60 ? `${Math.max(5, Math.round(s / 5) * 5)} s` : `${Math.round(s / 60)} min`;
+const FL = n => S.venue?.floorLabel(n) ?? `${n}º andar`;
+const qrLabel = id => { const n = S.venue?.byId[id]; return n ? `${n.label || n.id} · ${FL(n.floor)} (${n.id})` : id; };
+const tagText = tags => tags.map(t => TAG_NAME[t] || t).join(', ');
 
-function loadScript(src) {
-  return new Promise((res, rej) => {
-    const s = document.createElement('script');
-    s.src = src; s.onload = res; s.onerror = rej;
-    document.head.appendChild(s);
-  });
+/* ------------------------------- DADOS ------------------------------ */
+async function loadVenue(id) {
+  if (S.cache[id]) return S.cache[id];
+  const meta = S.venues.find(v => v.id === id);
+  if (!meta || meta.status !== 'ok') return null;
+  const v = prepareVenue(meta.raw ? structuredClone(meta.raw) : await (await fetch(meta.file)).json());
+  v.meta = meta;
+  S.cache[id] = v;
+  return v;
 }
 
-function normalizeRoute(route) {
-  route.checkpoints.forEach(cp => {
-    cp.heading = THREE.MathUtils.degToRad(cp.headingDeg ?? 0);
-    if (cp.path) cp.poly = smoothPath(cp.path, CONFIG.CORNER_RADIUS);
-  });
-  return route;
+/* -------------------------------- HUB ------------------------------- */
+function renderPrefs() {
+  document.querySelectorAll('[data-pref]').forEach(b => b.classList.toggle('on', b.dataset.pref === S.pref));
+}
+function setPref(p) {
+  S.pref = p;
+  localStorage.setItem('movar.pref', p);
+  renderPrefs();
+  if (currentScreen === 'screenPreview') renderPreview();
+  if (currentScreen === 'screenVenue') renderVenue();
 }
 
-/* ---------------------------- GEOMETRIA ----------------------------- */
-// Arredonda os cantos de uma polilinha (curvas suaves).
-function smoothPath(pts, r) {
-  const P = pts.map(([x, z]) => new THREE.Vector2(x, z));
-  if (P.length < 3) return P;
-  const out = [P[0].clone()];
-  for (let i = 1; i < P.length - 1; i++) {
-    const A = P[i - 1], B = P[i], C = P[i + 1];
-    const u = B.clone().sub(A), lu = u.length(); u.normalize();
-    const v = C.clone().sub(B), lv = v.length(); v.normalize();
-    const rr = Math.min(r, i === 1 ? lu : lu / 2, i === P.length - 2 ? lv : lv / 2);
-    const t1 = B.clone().addScaledVector(u, -rr);
-    const t2 = B.clone().addScaledVector(v, rr);
-    if (t1.distanceTo(out[out.length - 1]) > 1e-4) out.push(t1);
-    for (let k = 1; k <= 14; k++) {
-      const t = k / 14, a = (1 - t) ** 2, b = 2 * (1 - t) * t, c = t * t;
-      out.push(new THREE.Vector2(a * t1.x + b * B.x + c * t2.x, a * t1.y + b * B.y + c * t2.y));
-    }
-  }
-  const last = P[P.length - 1];
-  if (last.distanceTo(out[out.length - 1]) > 1e-4) out.push(last.clone());
-  return out;
+function renderHub() {
+  $('#venueList').innerHTML = S.venues.map(v => `
+    <li><button class="item" data-venue="${esc(v.id)}" ${v.status === 'ok' ? '' : 'disabled'}>
+      <span class="item-icon">${v.icon || '📍'}</span>
+      <span class="item-body">
+        <span class="item-name">${esc(v.name)}</span><br>
+        <span class="item-meta">${esc(v.desc || '')}</span><br>
+        ${v.mapped ? '<span class="tag-ok" style="color:#86efac">● mapeado agora (kit K1–K8)</span>' : v.status === 'ok' ? '<span class="tag-ok">● mapeado</span>' : '<span class="tag-soon">em breve</span>'}
+      </span>
+      <span class="chev">›</span>
+    </button></li>`).join('');
 }
 
-function polyLength(poly) {
-  let L = 0;
-  for (let i = 1; i < poly.length; i++) L += poly[i].distanceTo(poly[i - 1]);
-  return L;
+/* ------------------------------- LOCAL ------------------------------ */
+async function openVenue(id, hereQr) {
+  const v = await loadVenue(id);
+  if (!v) { toast('Este local ainda não foi mapeado.'); return; }
+  if (S.venue?.id !== id) { S.here = null; S.planFloor = null; }
+  S.venue = v;
+  if (hereQr && v.byId[hereQr]?.qr) { S.here = hereQr; S.planFloor = v.byId[hereQr].floor; }
+  S.planFloor ??= v.startFloor ?? v.qrs[0]?.floor ?? v.floors[0].n;
+  showScreen('screenVenue');
+  renderVenue();
 }
 
-// Amostra pontos igualmente espaçados ao longo do caminho (para as setas).
-function resample(poly, step) {
-  const res = [];
-  let carry = step * 0.6;
-  for (let i = 0; i < poly.length - 1; i++) {
-    const a = poly[i], seg = poly[i + 1].clone().sub(a), len = seg.length();
-    if (len < 1e-6) continue;
-    const dir = seg.divideScalar(len);
-    let d = carry;
-    while (d <= len) { res.push({ p: a.clone().addScaledVector(dir, d), dir: dir.clone() }); d += step; }
-    carry = d - len;
-  }
-  return res;
-}
+function renderVenue() {
+  const v = S.venue;
+  const hereFloor = S.here ? v.byId[S.here].floor : null;
+  $('#venueIcon').textContent = v.meta.icon || '📍';
+  $('#venueName').textContent = v.name;
+  const is3d = S.view === '3d';
+  document.querySelectorAll('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === S.view));
+  $('#floorTabs').classList.toggle('hidden', is3d || v.floors.length < 2);
+  $('#venuePlan').classList.toggle('hidden', is3d);
+  $('#venue3d').classList.toggle('hidden', !is3d);
+  $('#venuePlan').style.paddingTop = v.floors.length < 2 ? '0' : '';
+  $('#venueActions').classList.toggle('hidden', !v.meta.mapped);
+  $('#floorTabs').innerHTML = v.floors.map(f =>
+    `<button data-floor="${f.n}" class="${f.n === S.planFloor ? 'on' : ''} ${f.n === hereFloor ? 'here' : ''}">${f.n === 0 ? 'Térreo' : f.n + 'º'}</button>`).join('');
 
-/* ------------------------------ THREE ------------------------------- */
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.setSize(innerWidth, innerHeight);
-renderer.setClearColor(0x000000, 0);
-renderer.xr.enabled = true;
-renderer.domElement.id = 'gl';
-document.body.insertBefore(renderer.domElement, $('#overlay'));
-
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.01, 60);
-
-// Estrutura: routeOuter (gira para o referencial do QR) > routeInner (coordenadas do prédio)
-const routeOuter = new THREE.Group();
-const routeInner = new THREE.Group();
-routeOuter.add(routeInner);
-scene.add(routeOuter);
-
-let chevrons = [];
-let pulses = [];
-
-// Seta em "V" deitada no chão, apontando para -Z.
-const CHEVRON_GEO = (() => {
-  const s = new THREE.Shape();
-  s.moveTo(0, 0.20);
-  s.lineTo(0.30, -0.10);
-  s.lineTo(0.30, -0.25);
-  s.lineTo(0, 0.05);
-  s.lineTo(-0.30, -0.25);
-  s.lineTo(-0.30, -0.10);
-  s.closePath();
-  const g = new THREE.ShapeGeometry(s);
-  g.rotateX(-Math.PI / 2);
-  return g;
-})();
-
-function makeLabel(text, bg = 'rgba(11,18,32,0.9)', border = '#38bdf8') {
-  const c = document.createElement('canvas');
-  c.width = 640; c.height = 160;
-  const g = c.getContext('2d');
-  g.fillStyle = bg; g.strokeStyle = border; g.lineWidth = 8;
-  g.beginPath();
-  if (g.roundRect) g.roundRect(6, 6, 628, 148, 40); else g.rect(6, 6, 628, 148);
-  g.fill(); g.stroke();
-  g.fillStyle = '#fff';
-  g.font = 'bold 64px system-ui, sans-serif';
-  g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText(text, 320, 84);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
-  sp.scale.set(1.6, 0.4, 1);
-  sp.renderOrder = 10;
-  return sp;
-}
-
-function makeRibbon(poly, width, color, opacity) {
-  const pos = [], idx = [];
-  for (let i = 0; i < poly.length; i++) {
-    const prev = poly[Math.max(0, i - 1)], next = poly[Math.min(poly.length - 1, i + 1)];
-    const d = next.clone().sub(prev).normalize();
-    const n = new THREE.Vector2(-d.y, d.x).multiplyScalar(width / 2);
-    pos.push(poly[i].x + n.x, 0.01, poly[i].y + n.y, poly[i].x - n.x, 0.01, poly[i].y - n.y);
-    if (i < poly.length - 1) { const k = i * 2; idx.push(k, k + 1, k + 2, k + 1, k + 3, k + 2); }
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setIndex(idx);
-  return new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity, side: THREE.DoubleSide, depthWrite: false }));
-}
-
-function makeRing(x, z, color) {
-  const g = new THREE.RingGeometry(0.32, 0.45, 40);
-  g.rotateX(-Math.PI / 2);
-  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }));
-  m.position.set(x, CONFIG.ARROW_LIFT + 0.005, z);
-  pulses.push(m);
-  return m;
-}
-
-function clearGroup(g) {
-  while (g.children.length) {
-    const o = g.children.pop();
-    o.traverse(n => {
-      if (n.geometry && n.geometry !== CHEVRON_GEO) n.geometry.dispose();
-      if (n.material) { n.material.map?.dispose(); n.material.dispose(); }
-    });
-  }
-}
-
-// Monta as setas do trecho atual (do QR atual até o próximo ponto).
-function buildSegment(cp) {
-  clearGroup(routeInner);
-  chevrons = []; pulses = [];
-  if (!cp || !cp.poly) return;
-
-  // Referencial: o celular, no início do AR, está em cp.pos, olhando para cp.heading, a 1,40 m do chão.
-  routeOuter.rotation.set(0, -cp.heading, 0);
-  routeOuter.position.set(0, -CONFIG.EYE_HEIGHT, 0);
-  routeInner.position.set(-cp.pos[0], 0, -cp.pos[1]);
-
-  const poly = cp.poly;
-  routeInner.add(makeRibbon(poly, 0.7, 0x0ea5e9, 0.18));
-
-  for (const { p, dir } of resample(poly, CONFIG.ARROW_SPACING)) {
-    const m = new THREE.Mesh(CHEVRON_GEO, new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.9, side: THREE.DoubleSide, depthWrite: false }));
-    m.position.set(p.x, CONFIG.ARROW_LIFT, p.y);
-    m.rotation.y = Math.atan2(-dir.x, -dir.y);
-    routeInner.add(m);
-    chevrons.push(m);
-  }
-
-  const end = poly[poly.length - 1];
-  const e = cp.end || {};
-  if (e.type === 'elevator') {
-    const { x, z } = BUILDING.elevator;
-    const box = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.BoxGeometry(1.3, 2.1, 1.3)),
-      new THREE.LineBasicMaterial({ color: 0xf59e0b }));
-    box.position.set(x, 1.05, z);
-    routeInner.add(box);
-    const door = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 2.0),
-      new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false }));
-    door.rotation.y = Math.PI / 2;
-    door.position.set(x - 0.66, 1.0, z);
-    routeInner.add(door);
-    routeInner.add(makeRing(end.x, end.y, 0xf59e0b));
-    const lb = makeLabel(e.label, 'rgba(11,18,32,0.9)', '#f59e0b');
-    lb.position.set(x, 2.45, z);
-    routeInner.add(lb);
-  } else if (e.type === 'destination') {
-    routeInner.add(makeRing(end.x, end.y, 0x22c55e));
-    const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 2.4, 24, 1, true),
-      new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false }));
-    beacon.position.set(end.x, 1.2, end.y);
-    routeInner.add(beacon);
-    const lb = makeLabel(e.label, 'rgba(11,18,32,0.9)', '#22c55e');
-    lb.position.set(end.x, 1.9, end.y);
-    routeInner.add(lb);
-  } else {
-    routeInner.add(makeRing(end.x, end.y, 0x38bdf8));
-    const lb = makeLabel(e.label || 'Próximo QR');
-    lb.position.set(end.x, 1.3, end.y);
-    routeInner.add(lb);
-  }
-}
-
-function animateRoute(t) {
-  const n = chevrons.length;
-  for (let i = 0; i < n; i++) {
-    // onda que "corre" no sentido do caminho
-    const w = 0.5 + 0.5 * Math.sin(t * 5 - i * 0.7);
-    chevrons[i].material.opacity = 0.3 + 0.7 * w * w;
-  }
-  const s = 1 + 0.2 * Math.sin(t * 3);
-  pulses.forEach(p => p.scale.set(s, 1, s));
-}
-
-/* ------------------------ RASTREAMENTO / POSE ----------------------- */
-const tracking = { x: 0, z: 0, y: 0, yaw: 0, floor: 0, valid: false };
-const _q = new THREE.Quaternion();
-const _v = new THREE.Vector3();
-let lastMini = 0, lastTelemetry = 0;
-
-function yawFromQuat(q) {
-  _v.set(0, 0, -1).applyQuaternion(q);
-  // celular apontado para o chão: usa o "topo" do aparelho como frente
-  if (Math.abs(_v.y) > 0.85) _v.set(0, 1, 0).applyQuaternion(q);
-  return Math.atan2(-_v.x, -_v.z);
-}
-
-function updateTracking(lp, lq, now) {
-  const cp = currentCp();
-  if (!cp) return;
-  _q.set(lq.x, lq.y, lq.z, lq.w);
-  const localYaw = yawFromQuat(_q);
-  const h = cp.heading, c = Math.cos(h), s = Math.sin(h);
-  // local (AR) → prédio
-  tracking.x = cp.pos[0] + lp.x * c + lp.z * s;
-  tracking.z = cp.pos[1] - lp.x * s + lp.z * c;
-  tracking.y = lp.y;
-  tracking.yaw = h + localYaw;
-  tracking.floor = cp.floor;
-  tracking.valid = true;
-
-  if (now - lastMini > 50) { lastMini = now; drawMinimap(); updateHudText(); }
-  if (now - lastTelemetry > 1000) {
-    lastTelemetry = now;
-    API.sendPosition({
-      floor: cp.floor, checkpointId: cp.id,
-      positionMm: { x: Math.round(tracking.x * 1000), y: Math.round((tracking.y + CONFIG.EYE_HEIGHT) * 1000), z: Math.round(tracking.z * 1000) },
-      headingDeg: +THREE.MathUtils.radToDeg(tracking.yaw).toFixed(1),
-    });
-  }
-}
-
-function updateHudText() {
-  const cp = currentCp();
-  if (!cp || !cp.poly) return;
-  const end = cp.poly[cp.poly.length - 1];
-  const dist = Math.hypot(end.x - tracking.x, end.y - tracking.z);
-  const near = dist < 1.0 && cp.near;
-  $('#hudSub').textContent = near ? cp.near : cp.sub;
-  $('#minimapInfo').innerHTML =
-    `<b>${BUILDING.floors[cp.floor]}</b> · faltam ${dist.toFixed(1).replace('.', ',')} m<br>` +
-    `x ${tracking.x.toFixed(3)} · z ${tracking.z.toFixed(3)} m (±1 mm)`;
-}
-
-/* ----------------------------- MINIMAPA ----------------------------- */
-// "World in miniature": dois andares empilhados, gira junto com o usuário (frente = cima).
-const mini = { canvas: $('#minimap'), ctx: null, W: 170, H: 230 };
-(function setupMinimap() {
-  const dpr = Math.min(devicePixelRatio || 1, 3);
-  mini.canvas.width = mini.W * dpr;
-  mini.canvas.height = mini.H * dpr;
-  mini.ctx = mini.canvas.getContext('2d');
-  mini.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-})();
-
-function drawMinimap() {
-  const g = mini.ctx, W = mini.W, H = mini.H;
-  g.clearRect(0, 0, W, H);
-  const route = state.route;
-  if (!route) return;
-
-  const yaw = tracking.valid ? tracking.yaw : (currentCp()?.heading || 0);
-  const c = Math.cos(-yaw), s = Math.sin(-yaw);
-  const fp = BUILDING.footprint;
-  const cx0 = (fp.minX + fp.maxX) / 2, cz0 = (fp.minZ + fp.maxZ) / 2;
-  const S = 8.5, TILT = 0.5;
-  const levelY = { 0: H * 0.72, 2: H * 0.72 - 82 };
-  const P = (x, z, f) => {
-    const dx = x - cx0, dz = z - cz0;
-    const rx = dx * c + dz * s, rz = -dx * s + dz * c;
-    return [W / 2 + rx * S, levelY[f] + rz * S * TILT];
-  };
-  const userFloor = currentCp()?.floor ?? 0;
-
-  const drawFloor = f => {
-    const corners = [[fp.minX, fp.minZ], [fp.maxX, fp.minZ], [fp.maxX, fp.maxZ], [fp.minX, fp.maxZ]].map(([x, z]) => P(x, z, f));
-    g.beginPath();
-    corners.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-    g.closePath();
-    g.fillStyle = f === userFloor ? 'rgba(56,189,248,0.16)' : 'rgba(148,163,184,0.10)';
-    g.strokeStyle = f === userFloor ? 'rgba(56,189,248,0.9)' : 'rgba(148,163,184,0.45)';
-    g.lineWidth = 1.2;
-    g.fill(); g.stroke();
-
-    // escada (evitada)
-    const [sx, sy] = P(BUILDING.stairs.x, BUILDING.stairs.z, f);
-    g.strokeStyle = '#ef4444'; g.lineWidth = 2;
-    g.beginPath(); g.moveTo(sx - 4, sy - 4); g.lineTo(sx + 4, sy + 4); g.moveTo(sx + 4, sy - 4); g.lineTo(sx - 4, sy + 4); g.stroke();
-
-    // rota por trecho
-    route.checkpoints.forEach(cp => {
-      if (!cp.poly || cp.floor !== f) return;
-      g.beginPath();
-      cp.poly.forEach((p, i) => { const [x, y] = P(p.x, p.y, f); i ? g.lineTo(x, y) : g.moveTo(x, y); });
-      if (cp.id < state.cpId) { g.setLineDash([]); g.strokeStyle = 'rgba(34,197,94,0.85)'; g.lineWidth = 3; }
-      else if (cp.id === state.cpId) { g.setLineDash([]); g.strokeStyle = '#38bdf8'; g.lineWidth = 4; }
-      else { g.setLineDash([3, 3]); g.strokeStyle = 'rgba(255,255,255,0.6)'; g.lineWidth = 2; }
-      g.stroke();
-      g.setLineDash([]);
-      // ponto do QR
-      const [qx, qy] = P(cp.pos[0], cp.pos[1], f);
-      g.fillStyle = '#fff'; g.beginPath(); g.arc(qx, qy, 2.2, 0, Math.PI * 2); g.fill();
-    });
-
-    // elevador
-    const [ex, ey] = P(BUILDING.elevator.x, BUILDING.elevator.z, f);
-    g.fillStyle = '#f59e0b'; g.fillRect(ex - 4, ey - 4, 8, 8);
-
-    // salas
-    BUILDING.rooms.filter(r => r.floor === f).forEach(r => {
-      const [rx, ry] = P(r.x, r.z, f);
-      g.fillStyle = r.label === 'Sala 23' ? '#22c55e' : '#e2e8f0';
-      g.beginPath(); g.arc(rx, ry, 3.5, 0, Math.PI * 2); g.fill();
-      g.font = 'bold 10px system-ui'; g.textAlign = 'center';
-      g.fillText(r.label, rx, ry - 6);
-    });
-
-    // nome do andar
-    g.font = 'bold 10px system-ui'; g.textAlign = 'left';
-    g.fillStyle = f === userFloor ? '#38bdf8' : '#94a3b8';
-    g.fillText(BUILDING.floors[f], 6, levelY[f] - 36);
-  };
-
-  drawFloor(0);
-  // poço do elevador ligando os andares
-  const [a1, b1] = P(BUILDING.elevator.x, BUILDING.elevator.z, 0);
-  const [a2, b2] = P(BUILDING.elevator.x, BUILDING.elevator.z, 2);
-  g.setLineDash([4, 3]); g.strokeStyle = 'rgba(245,158,11,0.9)'; g.lineWidth = 2;
-  g.beginPath(); g.moveTo(a1, b1); g.lineTo(a2, b2); g.stroke(); g.setLineDash([]);
-  drawFloor(2);
-
-  // usuário (triângulo sempre para cima = para onde ele está virado)
-  const cp = currentCp();
-  if (cp) {
-    const ux = tracking.valid ? tracking.x : cp.pos[0];
-    const uz = tracking.valid ? tracking.z : cp.pos[1];
-    const [px, py] = P(ux, uz, cp.floor);
-    g.fillStyle = 'rgba(56,189,248,0.25)';
-    g.beginPath(); g.arc(px, py, 10, 0, Math.PI * 2); g.fill();
-    g.fillStyle = '#fff'; g.strokeStyle = '#0284c7'; g.lineWidth = 2;
-    g.beginPath(); g.moveTo(px, py - 8); g.lineTo(px + 6, py + 6); g.lineTo(px, py + 3); g.lineTo(px - 6, py + 6); g.closePath();
-    g.fill(); g.stroke();
-  }
-
-  // legenda
-  g.font = '9px system-ui'; g.textAlign = 'left';
-  g.fillStyle = '#f59e0b'; g.fillText('■ elevador', 6, H - 6);
-  g.fillStyle = '#ef4444'; g.fillText('✕ escada evitada', 70, H - 6);
-}
-
-/* ------------------------- MODO COMPATÍVEL --------------------------- */
-// Sem WebXR: vídeo da câmera + giroscópio (só rotação). Setas continuam "presas" ao chão ao girar.
-const orient = { has: false, alpha: 0, beta: 0, gamma: 0, needsReset: true };
-const yawOffset = new THREE.Quaternion();
-const drag = { yaw: 0, pitch: -0.35, active: false, x: 0, y: 0 };
-const _euler = new THREE.Euler(), _q0 = new THREE.Quaternion(), _qDev = new THREE.Quaternion();
-const _q1 = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));
-const _zee = new THREE.Vector3(0, 0, 1), _yAxis = new THREE.Vector3(0, 1, 0);
-
-// Aparelhos sem giroscópio (ex.: Galaxy A15 4G) só têm acelerômetro + bússola:
-// o sinal é mais "tremido", então suavizamos mais.
-const _qTarget = new THREE.Quaternion();
-orient.source = null; // 'relative' | 'absolute'
-orient.hasGyro = false;
-
-function onDeviceOrientation(e) {
-  if (e.alpha == null) return;
-  const src = e.type === 'deviceorientationabsolute' || e.absolute ? 'absolute' : 'relative';
-  // prefere o evento relativo (usa giroscópio); o absoluto fica como reserva
-  if (orient.source === 'relative' && src === 'absolute') return;
-  if (orient.source !== src) { orient.source = src; orient.needsReset = true; }
-  orient.has = true;
-  orient.alpha = e.alpha; orient.beta = e.beta; orient.gamma = e.gamma;
-}
-
-function detectGyro() {
-  if (!('Gyroscope' in window)) return;
-  try {
-    const g = new Gyroscope({ frequency: 10 });
-    g.addEventListener('reading', () => { orient.hasGyro = true; g.stop(); });
-    g.addEventListener('error', () => { });
-    g.start();
-  } catch { /* sem permissão/sem sensor */ }
-}
-
-function recenter() {
-  orient.needsReset = true;
-  stab.reset = true;
-  drag.yaw = 0;
-  toast('Direção recentralizada ↑');
-}
-
-/* Filtro "One Euro": parado = muito suave; movimento rápido = responde rápido. */
-class OneEuro {
-  constructor(minCutoff = 1, beta = 0.5, dCutoff = 1) { this.config(minCutoff, beta); this.dCutoff = dCutoff; this.reset(); }
-  config(minCutoff, beta) { this.minCutoff = minCutoff; this.beta = beta; }
-  reset() { this.x = null; this.dx = 0; this.t = null; }
-  static alpha(cutoff, dt) { const tau = 1 / (2 * Math.PI * cutoff); return 1 / (1 + tau / dt); }
-  filter(x, t) {
-    if (this.x === null) { this.x = x; this.t = t; return x; }
-    const dt = Math.max(1e-3, t - this.t); this.t = t;
-    const dxRaw = (x - this.x) / dt;
-    this.dx += OneEuro.alpha(this.dCutoff, dt) * (dxRaw - this.dx);
-    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
-    this.x += OneEuro.alpha(cutoff, dt) * (x - this.x);
-    return this.x;
-  }
-}
-
-const _eulerOut = new THREE.Euler();
-const stab = {
-  yaw: new OneEuro(), pitch: new OneEuro(), roll: new OneEuro(),
-  reset: true, lastYawRaw: 0, yawUnwrapped: 0, yawShown: 0,
-  locked: false, lockPitch: -0.45, // modo travado: câmera inclinada ~26° para o chão
-};
-
-function toggleLock() {
-  stab.locked = !stab.locked;
-  if (stab.locked) stab.lockPitch = THREE.MathUtils.clamp(stab.pitch.x ?? -0.45, -1.0, -0.2);
-  $('#btnLock').classList.toggle('on', stab.locked);
-  $('#btnLock').textContent = stab.locked ? '🔒 Travado' : '🔓 Estabilizar';
-  toast(stab.locked ? 'Inclinação travada: só o giro lateral move as setas' : 'Movimento livre');
-}
-
-function updateFallbackCamera() {
-  camera.position.set(0, 0, 0);
-  if (orient.has) {
-    const d = THREE.MathUtils.degToRad;
-    _euler.set(d(orient.beta), d(orient.alpha), -d(orient.gamma), 'YXZ');
-    _qDev.setFromEuler(_euler).multiply(_q1);
-    const so = d(screen.orientation?.angle || 0);
-    _qDev.multiply(_q0.setFromAxisAngle(_zee, -so));
-    if (orient.needsReset) {
-      yawOffset.setFromAxisAngle(_yAxis, -yawFromQuat(_qDev));
-      orient.needsReset = false;
-      stab.reset = true;
-    }
-    _qTarget.copy(yawOffset).multiply(_qDev);
-
-    // Separa em giro (yaw), inclinação (pitch) e rolagem (roll) e filtra cada um.
-    _eulerOut.setFromQuaternion(_qTarget, 'YXZ');
-    const now = performance.now() / 1000;
-    let yaw = _eulerOut.y, pitch = _eulerOut.x, roll = _eulerOut.z;
-
-    if (stab.reset) {
-      stab.yaw.reset(); stab.pitch.reset(); stab.roll.reset();
-      stab.lastYawRaw = yaw; stab.yawUnwrapped = yaw; stab.reset = false;
-    }
-    // "desenrola" o yaw para não pular de +180° para -180°
-    let dy = yaw - stab.lastYawRaw;
-    if (dy > Math.PI) dy -= 2 * Math.PI;
-    if (dy < -Math.PI) dy += 2 * Math.PI;
-    stab.lastYawRaw = yaw;
-    stab.yawUnwrapped += dy;
-
-    const strong = !orient.hasGyro; // sem giroscópio = filtro mais forte
-    stab.yaw.config(strong ? 0.25 : 0.8, strong ? 0.6 : 1.0);
-    stab.pitch.config(strong ? 0.35 : 1.0, 0.5);
-    stab.roll.config(0.3, 0.3);
-
-    let fy = stab.yaw.filter(stab.yawUnwrapped, now);
-    // zona morta: ignora tremidinhas menores que ~0,8°
-    if (Math.abs(fy - stab.yawShown) < THREE.MathUtils.degToRad(0.8)) fy = stab.yawShown;
-    stab.yawShown = fy;
-
-    let fp = stab.pitch.filter(pitch, now);
-    let fr = stab.roll.filter(roll, now);
-    if (stab.locked) { fp = stab.lockPitch; fr = 0; } // modo travado: só gira para os lados
-    else fr *= 0.3; // quase sem rolagem: horizonte fica estável
-
-    camera.quaternion.setFromEuler(_eulerOut.set(fp, fy, fr, 'YXZ'));
-  } else {
-    camera.rotation.set(drag.pitch, drag.yaw, 0, 'YXZ');
-  }
-}
-
-window.addEventListener('pointerdown', e => {
-  if (state.mode !== 'fallback' || orient.has || e.target.closest('button,#minimapWrap')) return;
-  drag.active = true; drag.x = e.clientX; drag.y = e.clientY;
-});
-window.addEventListener('pointermove', e => {
-  if (!drag.active) return;
-  drag.yaw += (e.clientX - drag.x) * 0.005;
-  drag.pitch = THREE.MathUtils.clamp(drag.pitch + (e.clientY - drag.y) * 0.005, -1.4, 1.4);
-  drag.x = e.clientX; drag.y = e.clientY;
-});
-window.addEventListener('pointerup', () => (drag.active = false));
-
-/* ------------------------------ CÂMERA ------------------------------ */
-const Cam = {
-  stream: null,
-  async get() {
-    if (this.stream && this.stream.active) return this.stream;
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
-      audio: false,
-    });
-    return this.stream;
-  },
-  stop() {
-    this.stream?.getTracks().forEach(t => t.stop());
-    this.stream = null;
-  },
-};
-
-/* --------------------------- LEITOR DE QR --------------------------- */
-function parseQR(text) {
-  const m = String(text).match(/CP\s*[-_:]?\s*(\d+)/i) || String(text).trim().match(/^(\d+)$/);
-  return m ? parseInt(m[1], 10) : null;
-}
-
-const Scanner = {
-  running: false, detector: null, canvas: null, lastBad: null,
-
-  async open() {
-    $('#scanner').classList.remove('hidden');
-    const next = Math.min((state.cpId || 0) + 1, 5);
-    $('#scanHint').textContent = state.cpId ? `Aponte para o QR ${next}` : 'Aponte para o QR da sua sala (QR 1)';
-    const video = $('#scanVideo');
-    try {
-      video.srcObject = await Cam.get();
-      await video.play();
-    } catch (e) {
-      $('#scanHint').textContent = 'Não consegui abrir a câmera (' + e.message + '). Use "Simular próximo QR".';
-      return;
-    }
-    if (!this.detector && 'BarcodeDetector' in window) {
-      try {
-        const f = await BarcodeDetector.getSupportedFormats();
-        if (f.includes('qr_code')) this.detector = new BarcodeDetector({ formats: ['qr_code'] });
-      } catch { /* ignora */ }
-    }
-    if (!this.detector && !window.jsQR) {
-      try { await loadScript(CONFIG.JSQR_URL); } catch { console.warn('jsQR indisponível'); }
-    }
-    this.running = true;
-    this.tick();
-  },
-
-  async tick() {
-    if (!this.running) return;
-    try {
-      const val = await this.detect();
-      if (val && this.running && val !== this.lastBad) {
-        this.running = false;
-        const ok = await handleQR(val);
-        if (!ok) { this.lastBad = val; this.running = true; }
+  // destinos agrupados por andar (o andar onde a pessoa está primeiro)
+  const floors = [...new Set(v.destinations.map(d => d.floor))].sort((a, b) =>
+    (a === hereFloor ? -1 : b === hereFloor ? 1 : b - a));
+  $('#destList').innerHTML = floors.map(f => {
+    const items = v.destinations.filter(d => d.floor === f).map(d => {
+      let meta = esc(d.desc || '');
+      if (S.here) {
+        const r = findRoute(v, S.here, d.node, S.pref);
+        meta = r ? `${fmtM(r.length)} · ~${fmtTime(r.length / WALK_SPEED)}${r.tags.length ? ' · ' + tagText(r.tags) : ''}`
+          : '<span class="tag-warn">sem rota acessível</span>';
       }
-    } catch (e) { /* frame ruim, tenta de novo */ }
-    if (this.running) setTimeout(() => this.tick(), 120);
-  },
+      return `<li><button class="item" data-dest="${esc(d.id)}">
+        <span class="item-icon">${d.icon || '📍'}</span>
+        <span class="item-body"><span class="item-name">${esc(d.name)}</span><br><span class="item-meta">${meta}</span></span>
+        <span class="chev">›</span></button></li>`;
+    }).join('');
+    return `<li class="dest-group ${f === hereFloor ? 'here' : ''}">${esc(FL(f))}${f === hereFloor ? ' · você está aqui' : ''}</li>${items}`;
+  }).join('');
+  setHereChip('#venueHere');
+  requestAnimationFrame(() => (is3d ? drawVenue3D() : drawPlan($('#venuePlan'), v, { floor: S.planFloor, viewRot: 0, hereQr: S.here, user: hereUser(), padBottom: 46, padX: 80 })));
+}
 
-  async detect() {
-    const v = $('#scanVideo');
-    if (v.readyState < 2 || !v.videoWidth) return null;
-    if (this.detector) {
-      const r = await this.detector.detect(v);
-      return r[0]?.rawValue || null;
-    }
-    if (window.jsQR) {
-      this.canvas ||= document.createElement('canvas');
-      const scale = Math.min(1, 640 / v.videoWidth);
-      const w = (this.canvas.width = Math.round(v.videoWidth * scale));
-      const h = (this.canvas.height = Math.round(v.videoHeight * scale));
-      const g = this.canvas.getContext('2d', { willReadFrequently: true });
-      g.drawImage(v, 0, 0, w, h);
-      const code = window.jsQR(g.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
-      return code?.data || null;
-    }
-    return null;
-  },
+function drawVenue3D() {
+  const v = S.venue;
+  draw3D($('#venue3d'), v, { padBottom: 50, yaw: S.orbit.yaw, focusFloor: S.here ? v.byId[S.here].floor : S.planFloor, hereQr: S.here, user: hereUser() });
+}
+function drawPreview3D() {
+  const legs = S.route?.legs || [];
+  draw3D($('#preview3d'), S.venue, { yaw: S.orbit.yaw, legs, dest: S.dest, hereQr: S.here, user: hereUser(), focusFloor: legs[0]?.floor ?? S.dest.floor, labels: false });
+}
 
-  close() {
-    this.running = false;
-    this.lastBad = null;
-    $('#scanner').classList.add('hidden');
-    const v = $('#scanVideo');
-    v.pause(); v.srcObject = null;
-    if (state.mode !== 'fallback') Cam.stop(); // no modo compatível o vídeo de fundo usa o mesmo stream
-  },
-};
+function hereUser() {
+  const n = S.here && S.venue.byId[S.here];
+  return n ? { x: n.x, z: n.z, floor: n.floor, yaw: (n.headingDeg || 0) * Math.PI / 180 } : null;
+}
+function setHereChip(sel) {
+  const el = $(sel);
+  el.classList.toggle('known', !!S.here);
+  el.innerHTML = S.here ? `📍 Você está em <b>${esc(qrLabel(S.here))}</b>` : '❔ Posição desconhecida: leia um QR do chão para começar';
+}
 
-/* ------------------------------- FLUXO ------------------------------ */
-async function handleQR(raw) {
-  const id = parseQR(raw);
-  if (!id) { $('#scanHint').textContent = 'QR não reconhecido: ' + raw; return false; }
+/* --------------------------- PRÉVIA DA ROTA ------------------------- */
+function openPreview(destId) {
+  S.dest = S.venue.destinations.find(d => d.id === destId);
+  showScreen('screenPreview');
+  renderPreview();
+}
 
-  if (!state.route) {
-    $('#scanHint').textContent = 'Calculando rota acessível…';
-    const route = await API.requestRoute(id === 1 ? 'sala-2' : 'cp-' + id, state.destination.id);
-    state.route = normalizeRoute(route);
+function renderPreview() {
+  const v = S.venue, d = S.dest;
+  $('#pvIcon').textContent = d.icon || '📍';
+  $('#pvName').textContent = `${d.name} · ${FL(d.floor)}`;
+  setHereChip('#pvHere');
+  const other = S.pref === 'accessible' ? 'shortest' : 'accessible';
+  S.route = S.here ? findRoute(v, S.here, d.node, S.pref) : null;
+  S.alt = S.here ? findRoute(v, S.here, d.node, other) : null;
+  const note = $('#pvNote');
+  note.className = 'note hidden';
+
+  if (S.route) {
+    const r = S.route;
+    $('#pvStats').innerHTML = `
+      <li><b>${fmtM(r.length)}</b>distância</li>
+      <li><b>~${fmtTime(r.length / WALK_SPEED)}</b>a pé</li>
+      <li><b>${r.tags.length ? '⚠️' : '♿'}</b>${r.tags.length ? tagText(r.tags) : 'sem degraus'}</li>`;
+    const msgs = [];
+    if (r.floorsCrossed) msgs.push(`Troca de andar pela escada: ${r.legs.map(l => FL(l.floor)).join(' → ')}. Em cada andar, leia o QR do chão para continuar.`);
+    if (S.pref === 'shortest' && r.tags.length) msgs.push(`Esta rota tem ${tagText(r.tags)}.${S.alt ? ` A rota acessível tem ${fmtM(S.alt.length)}.` : ' Não há alternativa acessível.'}`);
+    else if (S.pref === 'accessible' && S.alt && S.alt.length < r.length - 0.3) msgs.push(`A rota acessível é ${fmtM(r.length - S.alt.length)} mais longa, porque evita ${tagText(S.alt.tags)}.`);
+    if (msgs.length) { note.className = 'note' + (r.tags.length ? '' : ' info'); note.textContent = msgs.join(' '); }
+  } else if (S.here) {
+    $('#pvStats').innerHTML = '';
+    note.className = 'note';
+    note.textContent = S.alt
+      ? `Não há rota acessível até ${d.name}: o único caminho tem ${tagText(S.alt.tags)} (o prédio não tem elevador mapeado). Se você pode usar escadas, escolha "Mais curta".`
+      : 'Não existe rota até este destino.';
+  } else {
+    $('#pvStats').innerHTML = '';
+    note.className = 'note info';
+    note.textContent = 'Leia o QR mais próximo para calcular a rota a partir de onde você está.';
   }
-  const cp = state.route.checkpoints.find(c => c.id === id);
-  if (!cp) { $('#scanHint').textContent = `QR ${id} não faz parte desta rota.`; return false; }
+  $('#btnStart').textContent = S.here ? 'Iniciar navegação AR' : 'Ler QR e iniciar';
+  $('#btnStart').disabled = !!S.here && !S.route;
 
-  Scanner.close();
-  navigator.vibrate?.(80);
-  state.cpId = id;
-  tracking.valid = false;
-  API.sendCheckpoint(cp, raw);
-
-  if (cp.arrived) { finish(); return true; }
-
-  buildSegment(cp);
-  showStepCard(cp);
-  return true;
+  // uma planta por andar envolvido
+  const legs = S.route?.legs || [];
+  const floors = legs.length ? legs.map(l => l.floor) : [...new Set([S.here && v.byId[S.here].floor, d.floor].filter(f => f != null))];
+  const box = $('#previewPlans');
+  box.className = 'plans' + (floors.length === 1 ? ' one' : '');
+  box.innerHTML = floors.map((f, i) => `<div class="map-card"><canvas class="plan" data-plan-floor="${f}"></canvas>
+    <span class="floor-chip ${i === 0 && floors.length > 1 ? 'from' : i === floors.length - 1 && floors.length > 1 ? 'to' : ''}">${esc(FL(f))}</span></div>`).join('');
+  requestAnimationFrame(drawPreview3D);
+  requestAnimationFrame(() => box.querySelectorAll('canvas').forEach(c => {
+    const f = +c.dataset.planFloor;
+    drawPlan(c, v, {
+      floor: f, viewRot: 0, legs, altLegs: S.alt && S.route && S.alt.length !== S.route.length ? S.alt.legs : null,
+      dest: d, hereQr: S.here, user: hereUser(), padX: 80, padY: 34,
+    });
+  }));
 }
 
-function showStepCard(cp) {
-  showHud(false);
-  $('#stepTag').textContent = `📍 QR ${cp.id} lido`;
-  $('#stepPlace').textContent = cp.place;
-  $('#stepIcon').textContent = cp.icon;
-  $('#stepTitle').textContent = cp.title;
-  $('#stepSub').textContent = cp.sub;
-  $('#stepProgress').innerHTML = state.route.checkpoints
-    .filter(c => !c.arrived)
-    .map(c => `<li class="${c.id < cp.id ? 'done' : c.id === cp.id ? 'now' : ''}"></li>`).join('');
-  showScreen('screenStep');
+/* ------------------------------ SCANNER ----------------------------- */
+async function openScanner(purpose) {
+  S.scan = { purpose, last: null, lastSeen: 0, scanning: true };
+  const sc = $('#scanner');
+  sc.classList.remove('hidden', 'locked');
+  const nextFloor = S.leg && !S.leg.final ? S.leg.next : null;
+  $('#scanTitle').textContent = purpose === 'identify'
+    ? 'Aponte para um QR do Movar'
+    : nextFloor != null && S.nav ? `Já no ${FL(nextFloor)}? Fique em cima do QR e aponte para o chão` : 'Fique em cima do QR e aponte o celular para o chão';
+  $('#scanStatus').textContent = 'Procurando QR…';
+  $('#btnScanGo').disabled = true;
+  $('#btnScanGo').textContent = AR.mode === 'fallback' ? 'Atualizar posição' : 'Iniciar AR aqui';
+  $('#btnScanGo').classList.toggle('hidden', purpose === 'identify');
+  fillSim(purpose);
+  try {
+    await Scanner.open($('#scanVideo'), onScanFrame);
+  } catch (e) {
+    $('#scanStatus').textContent = 'Não consegui abrir a câmera (' + e.message + ').';
+  }
 }
 
-async function enterAR() {
-  const cp = currentCp();
-  if (!cp) return;
-  buildSegment(cp);
-  $('#hudIcon').textContent = cp.icon;
-  $('#hudTitle').textContent = cp.title;
-  $('#hudSub').textContent = cp.sub;
+function closeScanner(keepCamera) {
+  S.scan.scanning = false;
+  Scanner.close(keepCamera);
+  $('#scanner').classList.add('hidden');
+}
+
+function onScanFrame(r) {
+  const now = performance.now();
+  if (!r) {
+    if (S.scan.last && now - S.scan.lastSeen > 900) {
+      S.scan.last = null;
+      $('#scanner').classList.remove('locked');
+      $('#btnScanGo').disabled = true;
+      $('#scanStatus').textContent = 'Procurando QR…';
+    }
+    return;
+  }
+  const p = parseQR(r.text);
+  if (!p) { $('#scanStatus').textContent = 'Este QR não é do Movar.'; return; }
+  if (S.scan.purpose === 'identify') { onIdentified(p); return; }
+
+  if (p.venue !== S.venue.id && p.venue !== S.venue.qrVenue) { $('#scanStatus').textContent = 'Este QR é de outro local.'; return; }
+  const q = S.venue.byId[p.id];
+  if (!q?.qr) { $('#scanStatus').textContent = `QR ${p.id} não está no mapa deste local.`; return; }
+  const pose = poseFromCorners(r.corners, r.w, r.h, q, S.venue.qrSizeM || 0.15);
+  lockScan(q.id, pose);
+  if (DEBUG) {
+    $('#scanDebug').classList.remove('hidden');
+    $('#scanDebug').textContent = `QR ${q.id}  lado ${pose.sidePx.toFixed(0)} px\nφ ${pose.phiDeg.toFixed(1)}°  yaw ${(pose.yaw * 180 / Math.PI).toFixed(1)}°\nfrente ${pose.offset[0].toFixed(2)} m  dir ${pose.offset[1].toFixed(2)} m\nframe ${r.w}×${r.h}`;
+  }
+}
+
+function lockScan(id, pose) {
+  const first = !S.scan.last;
+  S.scan.last = { id, pose };
+  S.scan.lastSeen = performance.now();
+  $('#scanner').classList.add('locked');
+  $('#btnScanGo').disabled = false;
+  $('#scanStatus').textContent = `✓ ${qrLabel(id)}: mantenha o celular parado e toque abaixo`;
+  if (first) navigator.vibrate?.(60);
+}
+
+async function onIdentified(p) {
+  closeScanner();
+  if (p.venue === KIT) {   // QR genérico: abre o local mapeado mais recente que usa esse QR
+    const m = S.venues.find(v => v.mapped && v.raw.nodes.some(n => n.id === p.id));
+    if (!m) { toast(`QR ${p.id} do kit: mapeie um local primeiro.`); return; }
+    await openVenue(m.id, p.id);
+    toast(`📍 ${m.name}: você está em ${qrLabel(p.id)}`);
+    return;
+  }
+  const meta = S.venues.find(v => v.id === p.venue);
+  if (!meta) { toast('QR de um local desconhecido.'); return; }
+  await openVenue(p.venue, p.id);
+  toast(`📍 ${meta.name}: você está em ${qrLabel(p.id)}`);
+}
+
+function fillSim(purpose) {
+  $('#simRow').classList.toggle('hidden', !DEBUG);
+  if (!DEBUG) return;
+  const vs = purpose === 'identify' ? Object.values(S.cache) : [S.venue];
+  const opts = vs.flatMap(v => v.qrs.map(q => [`MOVAR:${v.qrVenue || v.id}:${q.id}`, `${v.name} · ${q.id} · ${v.floorLabel(q.floor)} · ${q.label || ''}`]));
+  $('#simSelect').innerHTML = opts.map(([val, lb]) => `<option value="${val}">${esc(lb)}</option>`).join('');
+}
+
+function simulate() {
+  const p = parseQR($('#simSelect').value);
+  if (!p) return;
+  if (S.scan.purpose === 'identify') { onIdentified(p); return; }
+  const q = S.venue.byId[p.id];
+  lockScan(q.id, { x: q.x, z: q.z, yaw: (q.headingDeg || 0) * Math.PI / 180 });
+}
+
+/* ----------------------------- NAVEGAÇÃO ---------------------------- */
+function onStart() {
+  if (S.incam && S.xr) { beginNav(null, null); return; }   // localiza dentro do AR
+  openScanner('locate');
+}
+
+function legLabel(leg) {
+  if (leg.final) return '✓ ' + S.dest.name;
+  return `${leg.next < leg.floor ? '↓' : '↑'} ${FL(leg.next)}`;
+}
+
+function setRouteFrom(qrId) {
+  const prevIds = S.route?.ids || [];
+  S.here = qrId;
+  const r = findRoute(S.venue, qrId, S.dest.node, S.pref) || findRoute(S.venue, qrId, S.dest.node, 'shortest');
+  const rerouted = S.nav?.hasRoute && !prevIds.includes(qrId);
+  S.route = r;
+  S.leg = r?.legs[0] || null;
+  AR.setRoute(S.venue, S.leg, { floor: S.venue.byId[qrId].floor, final: S.leg?.final, label: S.leg ? legLabel(S.leg) : '' });
+  if (S.nav) { S.nav.hasRoute = !!r; S.nav.qrs.add(qrId); S.nav.along = 0; S.nav.projOk = false; S.nav.planned ??= r?.length; }
+  return rerouted;
+}
+
+async function beginNav(qrId, pose) {
+  const resuming = !!S.nav;
+  if (!resuming) S.nav = { startT: performance.now(), walked: 0, qrs: new Set(), pos: null, along: 0, lastDraw: 0, hasRoute: false };
+  const fallbackActive = AR.mode === 'fallback';
+  if (S.scan.scanning) closeScanner(fallbackActive);
+
+  if (qrId) {
+    const prevFloor = S.leg?.floor;
+    const rerouted = setRouteFrom(qrId);
+    AR.requestAlign(pose);
+    S.nav.pos = null;
+    if (resuming && prevFloor != null && S.leg && S.leg.floor !== prevFloor) toast(`📍 ${FL(S.leg.floor)}: rota continua daqui`);
+    else if (rerouted) toast('Recalculando rota…');
+  } else {
+    AR.setRoute(S.venue, null, {});
+  }
+  $('#localizing').classList.toggle('hidden', !!qrId);
+  updateHudHeader();
+  if (!qrId) { $('#hudTitle').textContent = 'Localizando…'; $('#hudSub').textContent = 'Aponte para um QR no chão'; $('#hudIcon').textContent = '⌗'; }
+
   try { await navigator.wakeLock?.request('screen'); } catch { /* ok */ }
 
-  if (state.xrSupported) {
-    try { await startXR(); return; }
-    catch (e) { console.warn('WebXR falhou, usando modo compatível:', e); toast('AR indisponível – modo compatível'); }
+  if (S.xr && AR.mode !== 'xr' && !fallbackActive) {
+    try {
+      Cam.stop();
+      await sleep(120);
+      const r = await AR.startXR({ overlay: $('#overlay'), incam: S.incam });
+      AR.onEnd = onXRExit;
+      document.body.classList.add('ar-active');
+      if (S.incam && !r.incam) toast('Leitura contínua indisponível neste aparelho');
+      if (!qrId && !r.incam) { await AR.endXR(); document.body.classList.remove('ar-active'); openScanner('locate'); return; }
+      showScreen(null);
+      $('#hud').classList.remove('hidden');
+      return;
+    } catch (e) {
+      console.warn('WebXR falhou, usando modo compatível', e);
+      toast('AR indisponível: modo compatível');
+    }
   }
-  await startFallback();
-}
-
-async function startXR() {
-  Cam.stop(); // ARCore precisa da câmera só para ele
-  const session = await navigator.xr.requestSession('immersive-ar', {
-    requiredFeatures: ['local'],
-    optionalFeatures: ['dom-overlay'],
-    domOverlay: { root: $('#overlay') },
-  });
-  state.session = session;
-  state.mode = 'xr';
-  session.addEventListener('end', onXREnd);
-  renderer.xr.setReferenceSpaceType('local');
-  await renderer.xr.setSession(session);
-  document.body.classList.add('ar-active');
+  if (AR.mode !== 'fallback') {
+    let stream = null;
+    try { stream = await Cam.get(); } catch { /* sem câmera */ }
+    await AR.startFallback($('#bgVideo'), stream);
+  }
   showScreen(null);
-  showHud(true);
-  drawMinimap();
+  $('#hud').classList.remove('hidden');
 }
 
-function onXREnd() {
-  state.session = null;
+function updateHudHeader() {
+  $('#hudDest').textContent = `${S.dest.icon || ''} ${S.dest.name}${S.dest.floor !== S.leg?.floor ? ' · ' + FL(S.dest.floor) : ''}`;
+}
+
+function onXRExit() {
+  // usuário saiu do AR pelo botão "voltar" do Android
+  if (S.map) { onMapXRExit(); return; }
   document.body.classList.remove('ar-active');
-  showHud(false);
-  if (state.endingForScan) { const r = state.endingForScan; state.endingForScan = null; r(); return; }
-  if (!state.done && currentCp()) showStepCard(currentCp()); // usuário saiu com "voltar"
+  $('#hud').classList.add('hidden');
+  if (S.nav) { S.nav = null; showScreen('screenPreview'); renderPreview(); toast('Navegação pausada'); }
 }
 
-function endXR() {
-  return new Promise(res => {
-    if (!state.session) return res();
-    state.endingForScan = res;
-    state.session.end().catch(() => res());
-  });
-}
-
-async function startFallback() {
-  state.mode = 'fallback';
-  const v = $('#bgVideo');
-  try {
-    v.srcObject = await Cam.get();
-    await v.play();
-    v.classList.add('on');
-  } catch (e) { console.warn('Sem câmera no modo compatível', e); }
-  if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
-    try { await DeviceOrientationEvent.requestPermission(); } catch { /* ok */ }
+async function onHudScan() {
+  if (AR.incam) { toast('Aponte a câmera para um QR no chão: a posição é corrigida sozinha.'); return; }
+  $('#hud').classList.add('hidden');
+  if (AR.mode === 'xr') {
+    await AR.endXR();
+    document.body.classList.remove('ar-active');
+    await sleep(300);   // dá tempo do ARCore liberar a câmera
   }
-  window.addEventListener('deviceorientation', onDeviceOrientation);
-  window.addEventListener('deviceorientationabsolute', onDeviceOrientation);
-  detectGyro();
-  orient.needsReset = true;
-  drag.yaw = 0; drag.pitch = -0.35;
-  document.body.classList.add('fallback-active');
-  showScreen(null);
-  showHud(true);
-  drawMinimap();
-}
-
-function stopFallback() {
-  window.removeEventListener('deviceorientation', onDeviceOrientation);
-  window.removeEventListener('deviceorientationabsolute', onDeviceOrientation);
-  document.body.classList.remove('fallback-active');
-  $('#bgVideo').classList.remove('on');
-  $('#bgVideo').srcObject = null;
-  Cam.stop();
-  state.mode = null;
-}
-
-async function onScanButton() {
-  showHud(false);
-  if (state.mode === 'xr' && state.session) {
-    await endXR();
-    await sleep(300); // dá tempo do ARCore liberar a câmera
-  }
-  Scanner.open();
+  openScanner('locate');
 }
 
 function onScanCancel() {
-  Scanner.close();
-  const cp = currentCp();
-  if (!cp) { showScreen('screenLocate'); return; }
-  if (state.mode === 'fallback') { showScreen(null); showHud(true); }
-  else showStepCard(cp);
+  closeScanner(AR.mode === 'fallback');
+  if (AR.mode === 'fallback' && S.nav) { $('#hud').classList.remove('hidden'); return; }
+  if (S.nav && AR.mode !== 'xr') { S.nav = null; showScreen('screenPreview'); renderPreview(); return; }
+  showScreen(currentScreen);
 }
 
-function finish() {
-  state.done = true;
-  showHud(false);
-  if (state.mode === 'fallback') stopFallback();
-  const total = state.route.checkpoints.reduce((a, c) => a + (c.poly ? polyLength(c.poly) : 0), 0);
-  const stats = { distanceM: +total.toFixed(1), elevators: 1, stairs: 0, steps: 0, checkpoints: state.route.checkpoints.length };
-  API.sendArrival(stats);
-  $('#doneStats').innerHTML = `
-    <li><b>${total.toFixed(1).replace('.', ',')} m</b>percorridos</li>
-    <li><b>1</b>elevador</li>
-    <li><b>0</b>degraus</li>
-    <li><b>${stats.checkpoints}</b>QR codes</li>`;
-  showScreen('screenDone');
-  navigator.vibrate?.([100, 60, 100]);
+async function stopNav() {
+  $('#hud').classList.add('hidden');
+  if (AR.mode === 'xr') { await AR.endXR(); document.body.classList.remove('ar-active'); }
+  if (AR.mode === 'fallback') { AR.stopFallback($('#bgVideo')); Cam.stop(); }
 }
 
-function restart() {
-  if (state.mode === 'fallback') stopFallback();
-  Object.assign(state, { destination: null, route: null, cpId: 0, done: false, mode: null });
-  clearGroup(routeInner);
-  chevrons = []; pulses = [];
-  showScreen('screenHome');
+async function onStop() {
+  S.nav = null;
+  await stopNav();
+  showScreen('screenPreview');
+  renderPreview();
 }
 
-/* ------------------------------- LOOP ------------------------------- */
-renderer.setAnimationLoop((t, frame) => {
-  const time = t / 1000;
-  if (state.mode === 'fallback' && !renderer.xr.isPresenting) updateFallbackCamera();
-  animateRoute(time);
-  renderer.render(scene, camera);
+// Chamado a cada frame com a pose do celular no mapa (andar do trecho atual).
+function onPose(m) {
+  const nav = S.nav, leg = S.leg;
+  if (!nav || !leg) return;
+  const p = [m.x, m.z];
+  if (nav.pos) { const d = dist(nav.pos, p); if (d < 1) nav.walked += d; }
+  nav.pos = p;
+  let pr = nav.projOk ? project(leg.points, p, nav.along - 1.5, nav.along + 3) : null;
+  if (!pr || pr.off > 2.5) pr = project(leg.points, p);
+  if (leg.points.length < 2) pr = { along: 0, off: dist(p, leg.points[0]), seg: 0 };
+  nav.projOk = true;
+  nav.along = pr.along; nav.seg = pr.seg;
+  AR.setProgress(pr.along);
 
-  if (frame) {
-    const pose = frame.getViewerPose(renderer.xr.getReferenceSpace());
-    if (pose) updateTracking(pose.transform.position, pose.transform.orientation, t);
-  } else if (state.mode === 'fallback') {
-    updateTracking(camera.position, camera.quaternion, t);
+  const now = performance.now();
+  if (now - nav.lastDraw < 60) return;
+  nav.lastDraw = now;
+
+  const end = leg.points[leg.points.length - 1];
+  if (leg.final && dist(p, end) < ARRIVE_M) { finish(); return; }
+
+  const remaining = Math.max(0, S.route.length - pr.along);
+  const ins = instructionAt(leg, pr.along, S.dest.name, { yaw: m.yaw, floorLabel: FL, remaining });
+  const off = pr.off > OFF_ROUTE_M;
+  $('#hudIcon').textContent = off ? '!' : ins.icon;
+  $('#hudTitle').textContent = off ? 'Você saiu da rota' : ins.title;
+  $('#hudSub').textContent = off ? 'Volte para as setas ou leia um QR para recalcular' : ins.sub;
+  $('#hudInstr').className = 'instruction' + (off ? ' off' : ins.warn || ins.stairs ? ' warn' : '');
+  $('#btnHudScan').classList.toggle('pulse', !!ins.stairs);
+  $('#hudRemain').textContent = `${FL(leg.floor)} · ${fmtM(remaining)} restantes`;
+  drawNav($('#navMap'), S.venue, { user: m, floor: leg.floor, leg, along: pr.along, dest: S.dest, hereQr: S.here, labels: true });
+
+  if (DEBUG) {
+    $('#debugInfo').classList.remove('hidden');
+    $('#debugInfo').textContent =
+      `${AR.mode}  x ${m.x.toFixed(2)} z ${m.z.toFixed(2)}\nyaw ${(m.yaw * 180 / Math.PI).toFixed(0)}°  h ${m.height.toFixed(2)} m\nchão: ${AR.floorSrc}  off ${pr.off.toFixed(2)}` +
+      (AR.incam ? `\nincam ${AR.incamStats.frames}/${AR.incamStats.found} flip ${AR.incamStats.flip}` : '');
   }
-});
+}
 
-window.addEventListener('resize', () => {
-  if (renderer.xr.isPresenting) return;
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-  renderer.setSize(innerWidth, innerHeight);
-});
+function onQRInAR(id) {
+  if (!S.nav) return;
+  $('#localizing').classList.add('hidden');
+  const prevFloor = S.leg?.floor;
+  const known = S.here === id && S.route;
+  const rerouted = known ? false : setRouteFrom(id);
+  S.nav.qrs.add(id);
+  updateHudHeader();
+  navigator.vibrate?.(50);
+  const msg = prevFloor != null && S.leg && S.leg.floor !== prevFloor ? `📍 ${FL(S.leg.floor)}: rota continua daqui`
+    : rerouted ? 'Recalculando rota…' : `📍 ${qrLabel(id)}: posição corrigida`;
+  toast(msg, 1500);
+}
+
+async function finish() {
+  const nav = S.nav;
+  S.nav = null;
+  navigator.vibrate?.([100, 60, 100]);
+  await stopNav();
+  const secs = (performance.now() - nav.startT) / 1000;
+  $('#doneDest').textContent = `${S.dest.icon || ''} ${S.dest.name} · ${FL(S.dest.floor)} · ${S.venue.name}`;
+  $('#doneStats').innerHTML = `
+    <li><b>${fmtM(Math.max(nav.walked, nav.planned || 0))}</b>percorridos</li>
+    <li><b>${fmtTime(secs)}</b>tempo</li>
+    <li><b>${nav.qrs.size}</b>QR lidos</li>`;
+  S.here = null; S.leg = null;
+  showScreen('screenDone');
+}
+
+/* ---------------------------- MODO COLETA --------------------------- */
+// Lê os QRs do kit andando (sem sair do AR) e monta um local novo, salvo no celular.
+const NAME_SUGGESTIONS = ['Entrada', 'Porta', 'Sala', 'Corredor', 'Escada', 'Banheiro', 'Elevador', 'Saída'];
+let mapCount = 4;
+
+function initMapping() {
+  $('#btnMap').onclick = () => { $('#mfCount').textContent = mapCount; showScreen('screenMapForm'); setTimeout(() => $('#mfName').focus(), 50); };
+  document.querySelectorAll('[data-step]').forEach(b => b.onclick = () => {
+    mapCount = Math.max(2, Math.min(8, mapCount + +b.dataset.step));
+    $('#mfCount').textContent = mapCount;
+  });
+  $('#btnMapStart').onclick = startMapping;
+  $('#btnMhMark').onclick = () => {
+    const w = AR.markPose();
+    if (!w) { toast('Aguardando o rastreamento do AR…'); return; }
+    openNameSheet({ ...w, id: null, qrVenue: KIT });
+  };
+  $('#btnMhSim').onclick = () => {
+    const w = AR.markPose();
+    const id = KIT_IDS.find(k => !S.map.points.some(p => p.qr === k));
+    if (w && id) onMapQR({ ...w, id, qrVenue: KIT, source: 'sim' });
+  };
+  $('#btnMhDone').onclick = () => finishMapping();
+  $('#btnMhCancel').onclick = cancelMapping;
+  $('#btnNsSave').onclick = savePendingPoint;
+  $('#btnNsDiscard').onclick = () => { S.map.pending = null; $('#nameSheet').classList.add('hidden'); updateMapHud(); };
+  $('#nsChips').innerHTML = NAME_SUGGESTIONS.map(n => `<button type="button" data-name="${n}">${n}</button>`).join('');
+  $('#nsChips').onclick = e => { const b = e.target.closest('[data-name]'); if (b) $('#nsName').value = b.dataset.name; };
+  $('#btnMdNav').onclick = () => openVenue(S.lastMappedId);
+  $('#btnMdExport').onclick = () => exportVenue(S.lastMappedId);
+  $('#btnMdHome').onclick = () => showScreen('screenHub');
+  $('#btnVExport').onclick = () => exportVenue(S.venue.id);
+  $('#btnVDelete').onclick = () => {
+    if (!confirm(`Apagar o mapa "${S.venue.name}" deste celular?`)) return;
+    deleteMapped(S.venue.id);
+    S.venues = S.venues.filter(v => v.id !== S.venue.id);
+    delete S.cache[S.venue.id];
+    S.venue = null;
+    renderHub(); showScreen('screenHub');
+  };
+}
+
+async function startMapping() {
+  const name = $('#mfName').value.trim();
+  if (!name) { toast('Dê um nome para o local.'); $('#mfName').focus(); return; }
+  if (!S.xr && !DEBUG) { toast('O modo mapeamento precisa de AR (ARCore) para medir o caminho.', 3500); return; }
+  S.map = { name, n: mapCount, points: [], trail: [], origin: false, pending: null, pose: null, lastDraw: 0, venue: null };
+  AR.mapping = true; AR.qrSizeM = 0.15;
+  AR.setRoute({ qrs: [], qrSizeM: 0.15 }, null, {});
+  try { await navigator.wakeLock?.request('screen'); } catch { /* ok */ }
+  let incamOk = false;
+  if (S.xr) {
+    try {
+      Cam.stop();
+      const r = await AR.startXR({ overlay: $('#overlay'), incam: true });
+      AR.onEnd = onXRExit;
+      document.body.classList.add('ar-active');
+      incamOk = r.incam;
+    } catch (e) { toast('Não consegui abrir o AR: ' + e.message, 4000); S.map = null; AR.mapping = false; return; }
+  } else {
+    let stream = null;
+    try { stream = await Cam.get(); } catch { /* sem câmera */ }
+    await AR.startFallback($('#bgVideo'), stream);
+  }
+  S.map.incam = incamOk;
+  if (S.xr && !incamOk) toast('Este celular não lê QR dentro do AR: fique em cima de cada QR e toque em "Marcar aqui".', 4500);
+  showScreen(null);
+  $('#mapHud').classList.remove('hidden');
+  $('#btnMhSim').classList.toggle('hidden', !DEBUG);
+  updateMapHud();
+}
+
+function mapVenueNow() {
+  // local provisório com o que já foi coletado (para o minimapa e os marcadores no chão)
+  if (!S.map.venue && S.map.points.length) {
+    S.map.venue = prepareVenue(buildVenue({ id: 'tmp', name: S.map.name, points: S.map.points, trail: S.map.trail }));
+  }
+  return S.map.venue;
+}
+
+function updateMapHud() {
+  const M = S.map;
+  if (!M) return;
+  const i = M.points.length;
+  $('#mhName').textContent = `🗺️ ${M.name}`;
+  $('#mhProgress').textContent = `${i} de ${M.n} pontos`;
+  $('#mhChips').innerHTML = Array.from({ length: M.n }, (_, k) => {
+    const p = M.points[k];
+    return `<span class="${p ? 'ok' : k === i ? 'next' : ''}">${k}${p ? ' · ' + esc(p.name) : ''}</span>`;
+  }).join('');
+  const how = M.incam === false && S.xr ? 'fique em cima dele e toque em "Marcar aqui"' : 'aponte a câmera para ele';
+  if (i === 0) {
+    $('#mhIcon').textContent = '0';
+    $('#mhTitle').textContent = 'Ponto 0: vá até o primeiro QR';
+    $('#mhSub').textContent = `Ele vira a origem do mapa: ${how}.`;
+  } else {
+    const last = M.points[i - 1];
+    const d = M.pose ? dist([M.pose.x, M.pose.z], [last.x, last.z]) : 0;
+    $('#mhIcon').textContent = String(i);
+    $('#mhTitle').textContent = `Ande até o QR do ponto ${i}`;
+    $('#mhSub').textContent = `${fmtM(d)} desde "${last.name}". No próximo QR, ${how}.`;
+  }
+  $('#btnMhDone').disabled = i < 2;
+}
+
+// Pose do celular no referencial do mapa (só depois do ponto 0).
+function onMapPose(m) {
+  const M = S.map;
+  M.pose = m;
+  const last = M.trail[M.trail.length - 1];
+  if (!last || dist(last, [m.x, m.z]) > 0.25) M.trail.push([m.x, m.z]);
+  const now = performance.now();
+  if (now - M.lastDraw < 80) return;
+  M.lastDraw = now;
+  const v = mapVenueNow();
+  const trailLeg = { floor: 0, points: simplify(M.trail, 0.1), edgeTags: [] };
+  if (v) drawNav($('#mapNav'), v, { user: m, floor: 0, leg: trailLeg, along: 1e9, labels: true });
+  if (!M.pending) updateMapHud();
+  if (DEBUG) {
+    $('#mapDebug').classList.remove('hidden');
+    $('#mapDebug').textContent = `x ${m.x.toFixed(2)} z ${m.z.toFixed(2)} yaw ${(m.yaw * 180 / Math.PI).toFixed(0)}°\nrastro ${M.trail.length} · chão ${AR.floorSrc}` + (AR.incam ? `\nincam ${AR.incamStats.frames}/${AR.incamStats.found}` : '');
+  }
+}
+
+// QR visto dentro do AR (coordenadas do AR) → abre a folha para nomear o ponto.
+let lastKitWarn = 0;
+function onMapQR(info) {
+  const M = S.map;
+  if (!M || M.pending) return;
+  if (info.qrVenue !== KIT) {
+    if (performance.now() - lastKitWarn > 3000) { lastKitWarn = performance.now(); toast('Use os QRs do kit (K1–K8) para mapear.'); }
+    return;
+  }
+  const used = M.points.findIndex(p => p.qr === info.id);
+  if (used >= 0) {
+    if (used !== M.points.length - 1 && performance.now() - lastKitWarn > 3000) { lastKitWarn = performance.now(); toast(`${info.id} já é o ponto ${used} (${M.points[used].name}).`); }
+    return;
+  }
+  openNameSheet(info);
+}
+
+function openNameSheet(info) {
+  const M = S.map;
+  const i = M.points.length;
+  if (i >= M.n) { toast('Todos os pontos já foram marcados: toque em Concluir.'); return; }
+  let pose;
+  if (!M.origin) pose = { x: 0, z: 0, headingDeg: 0 };
+  else {
+    const [x, z] = AR.toMap(info.x, info.z);
+    pose = { x, z, headingDeg: ((info.heading - AR.alpha) * 180 / Math.PI + 540) % 360 - 180 };
+  }
+  M.pending = { ...pose, world: info, qr: info.id };
+  navigator.vibrate?.(60);
+  const free = KIT_IDS.filter(k => !M.points.some(p => p.qr === k));
+  $('#nsQrRow').classList.toggle('hidden', !!info.id);
+  $('#nsQr').innerHTML = free.map(k => `<option>${k}</option>`).join('');
+  $('#nsTag').textContent = info.id ? `QR ${info.id} lido ✓` : 'Marcação manual';
+  $('#nsTitle').textContent = `Ponto ${i}`;
+  $('#nsSub').textContent = i === 0 ? 'Ponto zero: a origem do mapa. A seta do QR define a "frente".'
+    : `A ${fmtM(dist([pose.x, pose.z], [M.points[i - 1].x, M.points[i - 1].z]))} do ponto ${i - 1} (${M.points[i - 1].name}).`;
+  $('#nsName').value = '';
+  $('#nsName').placeholder = i === 0 ? 'Ex.: Entrada' : `Ex.: Sala ${i}`;
+  $('#nameSheet').classList.remove('hidden');
+}
+
+function savePendingPoint() {
+  const M = S.map, P = M.pending;
+  if (!P) return;
+  const i = M.points.length;
+  const qr = P.qr || $('#nsQr').value;
+  if (!M.origin) {
+    AR.setOrigin(P.world.x, P.world.z, P.world.heading);   // ponto 0 = (0, 0), seta do QR = -z
+    M.origin = true;
+    M.trail = [];
+  }
+  M.trail.push([P.x, P.z]);
+  M.points.push({ qr, name: $('#nsName').value.trim() || (i === 0 ? 'Ponto 0' : `Ponto ${i}`), x: P.x, z: P.z, headingDeg: P.headingDeg, trailIdx: M.trail.length - 1 });
+  M.pending = null;
+  M.venue = null;
+  $('#nameSheet').classList.add('hidden');
+  const v = mapVenueNow();
+  AR.setRoute(v, null, { floor: 0 });
+  toast(`✓ Ponto ${i}: ${M.points[i].name} (${qr})`, 1600);
+  updateMapHud();
+  if (M.points.length >= M.n) finishMapping();
+}
+
+async function stopMappingAR() {
+  $('#mapHud').classList.add('hidden');
+  $('#nameSheet').classList.add('hidden');
+  AR.mapping = false;
+  if (AR.mode === 'xr') { await AR.endXR(); document.body.classList.remove('ar-active'); }
+  if (AR.mode === 'fallback') { AR.stopFallback($('#bgVideo')); Cam.stop(); }
+}
+
+async function finishMapping() {
+  const M = S.map;
+  if (!M || M.points.length < 2) { toast('Marque pelo menos 2 pontos.'); return; }
+  const raw = buildVenue({ id: `m-${slug(M.name)}-${Date.now().toString(36)}`, name: M.name, points: M.points, trail: M.trail });
+  upsertMapped(raw);
+  S.venues = [metaOf(raw), ...S.venues.filter(v => v.id !== raw.id)];
+  S.lastMappedId = raw.id;
+  S.map = null;
+  await stopMappingAR();
+  renderHub();
+  const v = await loadVenue(raw.id);
+  $('#mdTitle').textContent = `${raw.name} · ${raw.destinations.length} pontos · salvo neste celular`;
+  const pts = M.points;
+  $('#mdPoints').innerHTML = pts.map((p, i) => `<li><span class="n">${i}</span><b>${esc(p.name)}</b> <span class="muted">· ${p.qr}</span>
+    <span class="d">${i ? '+' + fmtM(dist([p.x, p.z], [pts[i - 1].x, pts[i - 1].z])) : 'origem'}</span></li>`).join('');
+  showScreen('screenMapDone');
+  requestAnimationFrame(() => drawPlan($('#mdPlan'), v, { floor: 0, viewRot: 0, padX: 70, padY: 30 }));
+}
+
+async function cancelMapping() {
+  if (S.map?.points.length && !confirm('Descartar os pontos marcados?')) return;
+  S.map = null;
+  await stopMappingAR();
+  showScreen('screenMapForm');
+}
+
+function onMapXRExit() {
+  document.body.classList.remove('ar-active');
+  if (S.map?.points.length >= 2) { finishMapping(); return; }
+  S.map = null; AR.mapping = false;
+  $('#mapHud').classList.add('hidden'); $('#nameSheet').classList.add('hidden');
+  showScreen('screenMapForm');
+  toast('Mapeamento interrompido');
+}
+
+function exportVenue(id) {
+  const raw = loadMapped().find(v => v.id === id);
+  if (!raw) return;
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(raw, null, 2)], { type: 'application/json' }));
+  a.download = `${raw.id}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
 
 /* ------------------------------- INIT ------------------------------- */
 async function init() {
-  // lista de destinos (no demo só a Sala 23)
-  $('#destList').innerHTML = DESTINATIONS.map(d => `
-    <li><button class="dest-item" data-id="${d.id}">
-      <span class="dest-num">${d.num}</span>
-      <span class="dest-info">
-        <span class="dest-name">${d.label}</span><br>
-        <span class="muted small">${d.floorLabel} · ${d.desc}</span><br>
-        <span class="dest-badge">♿ rota acessível disponível</span>
-      </span>
-      <span aria-hidden="true">›</span>
-    </button></li>`).join('');
-  $('#destList').addEventListener('click', e => {
-    const b = e.target.closest('.dest-item');
-    if (!b) return;
-    state.destination = DESTINATIONS.find(d => d.id === b.dataset.id);
-    $('#locateDest').textContent = `${state.destination.label} (${state.destination.floorLabel})`;
-    showScreen('screenLocate');
-  });
-
-  $('#btnBackHome').onclick = () => showScreen('screenHome');
-  $('#btnScanStart').onclick = () => Scanner.open();
-  $('#btnEnterAR').onclick = enterAR;
-  $('#btnScan').onclick = onScanButton;
-  $('#btnScanCancel').onclick = onScanCancel;
-  $('#btnSimulate').onclick = () => handleQR('RA:CP' + Math.min((state.cpId || 0) + 1, 5));
-  $('#btnRestart').onclick = restart;
-  // tocar na instrução recentraliza a direção (útil se a bússola "puxar" a seta)
-  $('.instruction').addEventListener('click', () => { if (state.mode === 'fallback') recenter(); });
-  $('#btnLock').onclick = toggleLock;
-
-  // ?modo=compat força o modo compatível (para testar sem ARCore)
-  if (params.get('modo') === 'compat') state.forceCompat = true;
-
-  // toques no overlay não viram "select" do WebXR
+  mountRenderer($('#overlay'));
+  AR.debug = DEBUG;
+  AR.onPose = m => (S.map ? onMapPose(m) : onPose(m));
+  AR.onQR = onQRInAR;
+  AR.onQRWorld = onMapQR;
   $('#overlay').addEventListener('beforexrselect', e => e.preventDefault());
 
-  API.setStatus(API.base ? 'offline' : 'mock');
+  renderPrefs();
+  $('#optIncam').checked = S.incam;
+  $('#optIncam').onchange = e => { S.incam = e.target.checked; localStorage.setItem('movar.incam', S.incam ? '1' : '0'); };
 
-  try { state.xrSupported = !state.forceCompat && !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')); }
-  catch { state.xrSupported = false; }
-  $('#arSupport').textContent = state.xrSupported
-    ? 'AR: WebXR disponível ✓'
-    : 'AR: modo compatível (câmera + sensores, sem ARCore)';
+  document.addEventListener('click', e => {
+    const pref = e.target.closest('[data-pref]'); if (pref) return setPref(pref.dataset.pref);
+    const ven = e.target.closest('[data-venue]'); if (ven) return openVenue(ven.dataset.venue);
+    const dst = e.target.closest('[data-dest]'); if (dst) return openPreview(dst.dataset.dest);
+    const fl = e.target.closest('[data-floor]'); if (fl) { S.planFloor = +fl.dataset.floor; return renderVenue(); }
+    const vw = e.target.closest('[data-view]'); if (vw) { S.view = vw.dataset.view; localStorage.setItem('movar.view', S.view); return renderVenue(); }
+    const back = e.target.closest('[data-back]');
+    if (back) { if (back.dataset.back === 'screenVenue') openVenue(S.venue.id); else showScreen(back.dataset.back); }
+  });
+  attachOrbit($('#venue3d'), S.orbit, drawVenue3D);
+  attachOrbit($('#preview3d'), S.orbit, drawPreview3D);
+  $('#btnHubScan').onclick = () => openScanner('identify');
+  initMapping();
+  $('#btnStart').onclick = onStart;
+  $('#btnScanGo').onclick = () => { const l = S.scan.last; if (l) beginNav(l.id, l.pose); };
+  $('#btnScanCancel').onclick = onScanCancel;
+  $('#btnSim').onclick = simulate;
+  $('#btnHudScan').onclick = onHudScan;
+  $('#btnStop').onclick = onStop;
+  $('#btnNewRoute').onclick = () => openVenue(S.venue.id);
+  $('#btnHome').onclick = () => showScreen('screenHub');
+  // modo compatível: tocar na instrução alinha a direção com a rota
+  $('#hudInstr').addEventListener('click', () => {
+    if (AR.mode !== 'fallback' || !S.nav?.pos || !S.leg || S.leg.points.length < 2) return;
+    const i = Math.min(S.nav.seg || 0, S.leg.points.length - 2);
+    const a = S.leg.points[i], b = S.leg.points[i + 1];
+    AR.recenter({ x: S.nav.pos[0], z: S.nav.pos[1], yaw: headingOf(b[0] - a[0], b[1] - a[1]) });
+    toast('Direção alinhada com a rota ↑');
+  });
+
+  try {
+    S.venues = [...loadMapped().map(metaOf), ...await (await fetch('data/venues.json')).json()];
+    await Promise.all(S.venues.filter(v => v.status === 'ok').map(v => loadVenue(v.id)));
+  } catch (e) { toast('Erro ao carregar os locais: ' + e.message, 5000); }
+  renderHub();
+  const demoVenue = Object.values(S.cache).find(v => v.demo);
+  if (demoVenue) {
+    const dm = demoVenue.demo;
+    $('#btnDemo').classList.remove('hidden');
+    $('#btnDemo').innerHTML = `🎬<div>Rota demo: ${esc(dm.label)}<span>${esc(demoVenue.name)} · começa no QR ${esc(dm.from)}</span></div>`;
+    $('#btnDemo').onclick = async () => { await openVenue(demoVenue.id, dm.from); openPreview(dm.to); };
+  }
+
+  S.xr = !S.forceCompat && await AR.isXRSupported();
+  $('#arSupport').textContent = S.xr ? 'AR ✓' : 'modo compatível';
+  $('#arSupport').title = S.xr ? 'WebXR + ARCore disponível' : 'Sem WebXR: câmera + giroscópio';
+  loadJsQR().catch(() => {});
 }
 
 init();

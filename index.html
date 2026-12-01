@@ -4,7 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
   <meta name="theme-color" content="#0b1220">
-  <title>Rota Acessível AR – Demo</title>
+  <title>Movar – navegação em AR</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230284c7'/%3E%3Cpath d='M16 42 32 18l16 24-16-8z' fill='white'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
     { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js" } }
@@ -12,87 +13,272 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <!-- Fundo de câmera (usado só no "modo compatível", quando o aparelho não tem WebXR) -->
   <video id="bgVideo" playsinline muted autoplay></video>
 
-  <!-- Tudo dentro de #overlay aparece por cima da câmera AR (WebXR DOM Overlay) -->
   <div id="overlay">
 
-    <!-- 1. Escolha do destino -->
-    <section id="screenHome" class="screen active">
-      <div class="brand"><span class="wc">♿</span> Rota Acessível</div>
-      <h1>Olá, Lucas 👋</h1>
-      <p class="muted">Para onde você quer ir?</p>
-      <ul id="destList" class="dest-list"></ul>
-      <p class="muted small">Todas as rotas usam apenas elevadores e rampas. Nada de escadas.</p>
-      <p id="arSupport" class="pill small"></p>
+    <!-- HUB ------------------------------------------------------------ -->
+    <section id="screenHub" class="screen active">
+      <header class="hub-head">
+        <div class="logo">
+          <span class="logo-mark" aria-hidden="true">
+            <svg viewBox="0 0 64 64"><path d="M14 44 32 16l18 28-18-9z" fill="currentColor"/></svg>
+          </span>
+          <span class="wordmark">mov<b>ar</b></span>
+        </div>
+        <span id="arSupport" class="pill small"></span>
+      </header>
+
+      <div class="hero">
+        <h1>Para onde vamos?</h1>
+        <p class="muted">Setas no chão, em realidade aumentada, em qualquer lugar mapeado.</p>
+      </div>
+
+      <button id="btnHubScan" class="cta">
+        <span class="cta-icon">⌗</span>
+        <span class="cta-text">
+          <b>Ler QR do chão</b>
+          <span class="small">Já está num local Movar? Aponte para o QR mais próximo.</span>
+        </span>
+        <span class="chev" aria-hidden="true">›</span>
+      </button>
+
+      <button id="btnDemo" class="demo-btn hidden"></button>
+
+      <button id="btnMap" class="cta alt">
+        <span class="cta-icon">🗺️</span>
+        <span class="cta-text">
+          <b>Mapear um local</b>
+          <span class="small">Ande com o celular e marque os pontos com o kit de QRs (K1–K8).</span>
+        </span>
+        <span class="chev" aria-hidden="true">›</span>
+      </button>
+
+      <div class="block">
+        <div class="block-title">Tipo de rota</div>
+        <div class="seg" data-pref-seg>
+          <button data-pref="accessible">♿ Acessível<span>sem degraus e escadas</span></button>
+          <button data-pref="shortest">⚡ Mais curta<span>menor distância</span></button>
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="block-title">Locais mapeados</div>
+        <ul id="venueList" class="list"></ul>
+      </div>
+
+      <details class="block settings">
+        <summary>Configurações</summary>
+        <label class="switch-row">
+          <span>
+            <b>Leitura contínua em AR</b><br>
+            <span class="muted small">Experimental: corrige a posição ao ver um QR, sem sair do AR.</span>
+          </span>
+          <input type="checkbox" id="optIncam">
+        </label>
+        <p class="muted small">Movar · MVP · MAC0623 2026. Os dados deste local são mock, só para a prova de conceito.</p>
+      </details>
     </section>
 
-    <!-- 2. Ler QR de localização inicial -->
-    <section id="screenLocate" class="screen">
-      <div class="brand"><span class="wc">♿</span> Rota Acessível</div>
-      <h2>Onde você está?</h2>
-      <p class="muted">Destino: <strong id="locateDest"></strong></p>
-      <p>Leia o QR code ao lado da porta da sua sala para o prédio saber exatamente onde você está.</p>
-      <button id="btnScanStart" class="btn primary">📷 Ler QR de localização</button>
-      <button id="btnBackHome" class="btn ghost">Voltar</button>
+    <!-- LOCAL ---------------------------------------------------------- -->
+    <section id="screenVenue" class="screen">
+      <header class="topbar">
+        <button class="icon-btn" data-back="screenHub" aria-label="Voltar">‹</button>
+        <div class="topbar-title"><span id="venueIcon"></span> <span id="venueName"></span></div>
+        <span class="chip">mock</span>
+      </header>
+      <div class="map-card">
+        <div class="view-toggle"><button data-view="3d">3D</button><button data-view="plan">Planta</button></div>
+        <div id="floorTabs" class="floor-tabs"></div>
+        <canvas id="venue3d" class="plan view3d"></canvas>
+        <canvas id="venuePlan" class="plan"></canvas>
+        <div id="venueHere" class="here-chip"></div>
+      </div>
+      <div id="venueActions" class="item-actions hidden">
+        <button id="btnVExport" class="btn ghost">Exportar JSON</button>
+        <button id="btnVDelete" class="btn ghost">Apagar mapa</button>
+      </div>
+      <div class="block-title">Escolha o destino</div>
+      <ul id="destList" class="list"></ul>
     </section>
 
-    <!-- 3. Cartão entre etapas (depois de cada QR) -->
-    <section id="screenStep" class="screen">
-      <div class="brand"><span class="wc">♿</span> Rota Acessível</div>
-      <div class="card">
-        <div class="tag" id="stepTag"></div>
-        <h2 id="stepPlace"></h2>
-        <div class="next">
-          <div class="next-icon" id="stepIcon"></div>
-          <div>
-            <div class="next-title" id="stepTitle"></div>
-            <div class="muted small" id="stepSub"></div>
+    <!-- PRÉVIA DA ROTA ------------------------------------------------- -->
+    <section id="screenPreview" class="screen">
+      <header class="topbar">
+        <button class="icon-btn" data-back="screenVenue" aria-label="Voltar">‹</button>
+        <div class="topbar-title"><span id="pvIcon"></span> <span id="pvName"></span></div>
+      </header>
+      <div id="pvHere" class="here-chip static"></div>
+      <div class="map-card">
+        <canvas id="preview3d" class="plan view3d"></canvas>
+        <span class="floor-chip" style="top:auto;bottom:10px">Visão geral · arraste para girar</span>
+      </div>
+      <div id="previewPlans" class="plans"></div>
+      <div class="seg" data-pref-seg>
+        <button data-pref="accessible">♿ Acessível</button>
+        <button data-pref="shortest">⚡ Mais curta</button>
+      </div>
+      <ul id="pvStats" class="stats"></ul>
+      <p id="pvNote" class="note hidden"></p>
+      <div class="spacer"></div>
+      <button id="btnStart" class="btn primary big">Iniciar navegação AR</button>
+    </section>
+
+    <!-- MODO COLETA: FORMULÁRIO --------------------------------------- -->
+    <section id="screenMapForm" class="screen">
+      <header class="topbar">
+        <button class="icon-btn" data-back="screenHub" aria-label="Voltar">‹</button>
+        <div class="topbar-title">Mapear um local</div>
+        <span class="chip info">coleta</span>
+      </header>
+      <label class="field">
+        <span>Nome do local</span>
+        <input id="mfName" type="text" maxlength="40" placeholder="Ex.: Corredor da sala B3" autocomplete="off">
+      </label>
+      <div class="field">
+        <span>Quantos pontos (QRs do kit)?</span>
+        <div class="stepper">
+          <button type="button" data-step="-1" aria-label="Menos">−</button>
+          <output id="mfCount">4</output>
+          <button type="button" data-step="1" aria-label="Mais">+</button>
+          <span class="muted small">até 8</span>
+        </div>
+      </div>
+      <ol class="howto">
+        <li><b>Cole os QRs do kit</b> no chão, um em cada ponto importante (porta, sala, escada…).</li>
+        <li><b>Leia o primeiro QR</b>: ele vira o <b>ponto 0</b>. Dê um nome.</li>
+        <li><b>Ande até o próximo QR</b> e aponte a câmera para ele. O app mede a distância e a direção pelo caminho. Nomeie o ponto 1, e assim por diante.</li>
+      </ol>
+      <p class="muted small">Não saia do AR durante o mapeamento: é assim que o app mede o caminho entre um QR e outro. <a href="qrcodes.html?kit=1" target="_blank">Imprimir o kit K1–K8</a></p>
+      <div class="spacer"></div>
+      <button id="btnMapStart" class="btn primary big">Começar mapeamento</button>
+    </section>
+
+    <!-- MODO COLETA: MAPA SALVO ---------------------------------------- -->
+    <section id="screenMapDone" class="screen">
+      <header class="topbar">
+        <div class="topbar-title">✓ Mapa salvo</div>
+      </header>
+      <p id="mdTitle" class="muted"></p>
+      <div class="map-card"><canvas id="mdPlan" class="plan"></canvas></div>
+      <ul id="mdPoints" class="points"></ul>
+      <div class="spacer"></div>
+      <button id="btnMdNav" class="btn primary big">Navegar neste local</button>
+      <div class="row2">
+        <button id="btnMdExport" class="btn ghost">Exportar JSON</button>
+        <button id="btnMdHome" class="btn ghost">Início</button>
+      </div>
+    </section>
+
+    <!-- CHEGADA -------------------------------------------------------- -->
+    <section id="screenDone" class="screen">
+      <div class="done-badge">✓</div>
+      <h1 class="center">Você chegou!</h1>
+      <p id="doneDest" class="muted center"></p>
+      <ul id="doneStats" class="stats"></ul>
+      <div class="spacer"></div>
+      <button id="btnNewRoute" class="btn primary big">Nova rota neste local</button>
+      <button id="btnHome" class="btn ghost">Voltar ao início</button>
+    </section>
+
+    <!-- HUD DE NAVEGAÇÃO ----------------------------------------------- -->
+    <section id="hud" class="hidden">
+      <div class="hud-top">
+        <canvas id="navMap"></canvas>
+        <div class="hud-top-bar">
+          <span id="hudDest"></span>
+          <span id="hudRemain"></span>
+        </div>
+      </div>
+
+      <div id="localizing" class="localizing hidden">
+        <div class="loc-ring"></div>
+        <b>Aponte a câmera para um QR no chão</b>
+        <span class="small">A rota aparece assim que o Movar souber onde você está.</span>
+      </div>
+
+      <div id="debugInfo" class="debug hidden"></div>
+
+      <div class="hud-bottom">
+        <div id="hudInstr" class="instruction">
+          <div id="hudIcon" class="instr-icon">↑</div>
+          <div class="instr-text">
+            <div id="hudTitle" class="instr-title"></div>
+            <div id="hudSub" class="instr-sub"></div>
           </div>
         </div>
-        <ol class="progress" id="stepProgress"></ol>
-      </div>
-      <p class="muted small center">Segure o celular em pé, apontado para a frente, na altura do peito (≈1,40 m).</p>
-      <button id="btnEnterAR" class="btn primary">🕶️ Ver setas em AR</button>
-    </section>
-
-    <!-- 4. Chegada -->
-    <section id="screenDone" class="screen">
-      <div class="done-emoji">😄</div>
-      <h1>Lucas chegou!</h1>
-      <p class="muted">Sala 23 · 2º andar</p>
-      <ul class="stats" id="doneStats"></ul>
-      <p class="center">Rota 100% acessível ✅</p>
-      <button id="btnRestart" class="btn ghost">Reiniciar demo</button>
-    </section>
-
-    <!-- HUD durante o AR -->
-    <section id="hud" class="hidden">
-      <div class="instruction">
-        <div id="hudIcon" class="instr-icon">⬆️</div>
-        <div class="instr-text">
-          <div id="hudTitle" class="instr-title"></div>
-          <div id="hudSub" class="instr-sub"></div>
+        <div class="hud-actions">
+          <button id="btnStop" class="btn ghost">Encerrar</button>
+          <button id="btnHudScan" class="btn primary">⌗ Ler QR</button>
         </div>
       </div>
-
-      <div id="minimapWrap">
-        <canvas id="minimap"></canvas>
-        <div id="minimapInfo"></div>
-      </div>
-
-      <div id="apiBadge" class="badge"></div>
-      <button id="btnScan" class="btn primary fab">📷 Ler QR</button>
     </section>
 
-    <!-- Leitor de QR code -->
+    <!-- HUD DO MODO COLETA -------------------------------------------- -->
+    <section id="mapHud" class="hidden">
+      <div class="hud-top">
+        <canvas id="mapNav"></canvas>
+        <div class="hud-top-bar">
+          <span id="mhName"></span>
+          <span id="mhProgress"></span>
+        </div>
+        <div id="mhChips" class="pt-chips"></div>
+      </div>
+      <div id="mapDebug" class="debug hidden"></div>
+      <div class="hud-bottom">
+        <div class="instruction">
+          <div id="mhIcon" class="instr-icon">⌗</div>
+          <div class="instr-text">
+            <div id="mhTitle" class="instr-title"></div>
+            <div id="mhSub" class="instr-sub"></div>
+          </div>
+        </div>
+        <div class="hud-actions three">
+          <button id="btnMhCancel" class="btn ghost">Cancelar</button>
+          <button id="btnMhMark" class="btn ghost">📍 Marcar aqui</button>
+          <button id="btnMhDone" class="btn primary">Concluir</button>
+        </div>
+        <button id="btnMhSim" class="btn ghost hidden">Simular QR (debug)</button>
+      </div>
+    </section>
+
+    <!-- NOMEAR PONTO --------------------------------------------------- -->
+    <section id="nameSheet" class="sheet-wrap hidden">
+      <div class="sheet">
+        <div class="sheet-tag" id="nsTag"></div>
+        <h2 id="nsTitle"></h2>
+        <p id="nsSub" class="muted small"></p>
+        <label id="nsQrRow" class="field hidden">
+          <span>Qual QR do kit está aqui?</span>
+          <select id="nsQr"></select>
+        </label>
+        <label class="field">
+          <span>Nome do ponto</span>
+          <input id="nsName" type="text" maxlength="30" autocomplete="off">
+        </label>
+        <div id="nsChips" class="name-chips"></div>
+        <div class="row2">
+          <button id="btnNsDiscard" class="btn ghost">Descartar</button>
+          <button id="btnNsSave" class="btn primary">Salvar ponto</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- LEITOR DE QR --------------------------------------------------- -->
     <section id="scanner" class="hidden">
       <video id="scanVideo" playsinline muted></video>
+      <div class="scan-top">
+        <div id="scanTitle" class="scan-title">Fique em cima do QR e aponte o celular para o chão</div>
+      </div>
       <div class="scan-frame"></div>
-      <p id="scanHint" class="scan-hint">Aponte para o QR code</p>
+      <div id="scanStatus" class="scan-status">Procurando QR…</div>
+      <div id="scanDebug" class="debug hidden"></div>
       <div class="scan-actions">
-        <button id="btnSimulate" class="btn ghost">Simular próximo QR</button>
+        <div id="simRow" class="sim-row hidden">
+          <select id="simSelect"></select>
+          <button id="btnSim" class="btn ghost">Simular</button>
+        </div>
+        <button id="btnScanGo" class="btn primary big" disabled>Iniciar AR aqui</button>
         <button id="btnScanCancel" class="btn ghost">Cancelar</button>
       </div>
     </section>
