@@ -182,7 +182,7 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
 .hud-top {
   position: absolute; top: calc(10px + var(--safe-top)); left: 10px; right: 10px;
   border-radius: 20px; overflow: hidden;
-  background: rgba(11,18,32,.78); backdrop-filter: blur(8px);
+  background: rgba(11,18,32,.88);   /* sem backdrop-filter: o desfoque sobre a câmera pesa muito no AR */
   border: 1px solid rgba(255,255,255,.14);
 }
 #navMap, #mapNav { display: block; width: 100%; height: 30vh; max-height: 260px; }
@@ -199,7 +199,7 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
 }
 .instruction {
   display: flex; gap: 12px; align-items: center; padding: 12px 14px;
-  background: rgba(11,18,32,.86); backdrop-filter: blur(8px);
+  background: rgba(11,18,32,.9);
   border: 1px solid rgba(56,189,248,.5); border-radius: 18px;
 }
 .instruction.warn { border-color: rgba(245,158,11,.7); }
@@ -235,10 +235,9 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
 .aim-box {
   position: absolute; left: 25vw; top: calc(50% - 25vw);
   width: 50vw; aspect-ratio: 1; border-radius: 18px;
-  border: 3px solid rgba(250,204,21,.95); box-shadow: 0 0 0 9999px rgba(0,0,0,.18);
-  animation: aimPulse 1.2s ease-in-out infinite;
+  border: 3px solid rgba(250,204,21,.95);
 }
-.ar-aim.ok .aim-box { border-color: #22c55e; animation: none; }
+.ar-aim.ok .aim-box { border-color: #22c55e; }
 .aim-text {
   position: absolute; left: 50%; top: calc(50% + 25vw + 14px); transform: translateX(-50%);
   display: grid; gap: 2px; text-align: center; max-width: 80vw;
@@ -246,7 +245,6 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
 }
 .aim-text b { font-size: 16px; }
 .aim-text span { font-size: 13px; color: #cbd5e1; }
-@keyframes aimPulse { 50% { transform: scale(1.04); } }
 
 .localizing {
   position: absolute; left: 24px; right: 24px; top: 50%; transform: translateY(-30%);
@@ -293,7 +291,7 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
 }
 
 .btn.pulse { animation: btnpulse 1.2s ease-in-out infinite; }
-@keyframes btnpulse { 50% { box-shadow: 0 0 0 8px rgba(56,189,248,.35); } }
+@keyframes btnpulse { 50% { opacity: .6; } }   /* opacidade: animada pela GPU, sem redesenhar */
 
 .demo-btn {
   display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; cursor: pointer;

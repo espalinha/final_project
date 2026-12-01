@@ -333,6 +333,26 @@ function simulate() {
 }
 
 /* ----------------------------- NAVEGAÇÃO ---------------------------- */
+// Só mexe no DOM quando o texto muda (no AR, cada mudança custa um redesenho da camada da tela).
+function setText(sel, text) { const el = $(sel); if (el.textContent !== text) el.textContent = text; }
+
+/* Reorientar: de pé, celular em pé, de frente para o caminho. O app assume que você está
+   no ponto da rota mais próximo, olhando para onde a rota segue a partir dali. */
+function onReorient() {
+  const nav = S.nav, leg = S.leg;
+  if (!nav?.hasRoute || !leg || !nav.pos) { toast('Leia um QR primeiro para o app saber onde você está.'); return; }
+  const pts = leg.points, total = pts.reduce((a, p, i) => i ? a + dist(pts[i - 1], p) : 0, 0);
+  if (pts.length < 2 || total < 0.2) { toast('Você já está no fim deste trecho.'); return; }
+  const at = Math.min(nav.along, total - 0.05);
+  const a = pointAt(pts, Math.max(0, Math.min(at, total - 0.6))), b = pointAt(pts, Math.min(total, Math.max(at, 0) + 0.6));
+  const here = pointAt(pts, Math.max(0, at));
+  const r = AR.reorient(here[0], here[1], headingOf(b[0] - a[0], b[1] - a[1]));
+  if (r === 'celular-deitado') { toast('Levante o celular (em pé) e aponte para o caminho, depois toque de novo.'); return; }
+  if (r !== 'ok') { toast('Ainda sem rastreio do AR: mexa o celular e tente de novo.'); return; }
+  nav.projOk = false; nav.offSince = null;
+  navigator.vibrate?.(40);
+  toast('🧭 Orientação ajustada: siga as setas', 1600);
+}
 function onStart() {
   if (S.incam && S.xr) { beginNav(null, null); return; }   // localiza dentro do AR
   openScanner('locate');
@@ -496,7 +516,7 @@ function onPose(m) {
   AR.setProgress(pr.along);
 
   const now = performance.now();
-  if (now - nav.lastDraw < 60) return;
+  if (now - nav.lastDraw < 100) return;   // HUD e minimapa a 10 Hz (o AR em si continua a 60)
   nav.lastDraw = now;
 
   const end = leg.points[leg.points.length - 1];
@@ -507,12 +527,13 @@ function onPose(m) {
   if (pr.off > OFF_ROUTE_M) nav.offSince ??= now; else nav.offSince = null;
   const off = nav.offSince != null && now - nav.offSince > OFF_ROUTE_MS;
   updateQrPrompt(p, leg.floor, now);
-  $('#hudIcon').textContent = off ? '!' : ins.icon;
-  $('#hudTitle').textContent = off ? 'Você saiu da rota' : ins.title;
-  $('#hudSub').textContent = off ? 'Volte para as setas ou leia um QR para recalcular' : ins.sub;
-  $('#hudInstr').className = 'instruction' + (off ? ' off' : ins.warn || ins.stairs ? ' warn' : '');
-  $('#btnHudScan').classList.toggle('pulse', !!ins.stairs);
-  $('#hudRemain').textContent = `${FL(leg.floor)} · ${fmtM(remaining)} restantes`;
+  setText('#hudIcon', off ? '!' : ins.icon);
+  setText('#hudTitle', off ? 'Você saiu da rota' : ins.title);
+  setText('#hudSub', off ? 'Volte para as setas, leia um QR ou toque em 🧭 Reorientar' : ins.sub);
+  const cls = 'instruction' + (off ? ' off' : ins.warn || ins.stairs ? ' warn' : '');
+  if ($('#hudInstr').className !== cls) $('#hudInstr').className = cls;
+  if (!nav.prompt) $('#btnHudScan').classList.toggle('pulse', !!ins.stairs);
+  setText('#hudRemain', `${FL(leg.floor)} · ${fmtM(remaining)} restantes`);
   // Dentro do corredor, o ponto no minimapa encaixa na rota (o ARCore oscila alguns cm).
   const snap = pr.off < 0.7 ? pointAt(leg.points, pr.along) : null;
   const user = snap ? { ...m, x: snap[0], z: snap[1] } : m;
@@ -887,6 +908,7 @@ async function init() {
   $('#btnHubScan').onclick = () => openScanner('identify');
   initMapping();
   $('#btnStart').onclick = onStart;
+  $('#btnReorient').onclick = onReorient;
   $('#btnScanGo').onclick = () => { const l = S.scan.last; if (l) beginNav(l.id, l.pose); };
   $('#btnScanCancel').onclick = onScanCancel;
   $('#btnSim').onclick = simulate;

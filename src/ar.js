@@ -9,6 +9,7 @@ import { smoothPath, resample, headingOf, wrapPi } from './geo.js';
 const EYE_HEIGHT = 1.25;     // altura estimada do celular apontado para o chão (m)
 const FALLBACK_EYE = 1.40;
 const ARROW_LIFT = 0.02;
+const XR_SCALE = 0.75;       // resolução do AR em relação à tela nativa
 const BODY_BACK = 0.25;      // o celular fica ~25 cm à frente do corpo quando está em pé
 const QR_MIN_PX = 24;        // lado mínimo do QR na imagem analisada (px) para confiar na leitura
 const SCAN_ZOOMS = [0.5, 1]; // leitura pelo botão alterna: centro da imagem (2× zoom, QR pequeno/longe) e imagem inteira
@@ -239,6 +240,16 @@ function worldToMap(wx, wz) {
 
 AR.requestAlign = function (pose) { AR.pendingAlign = pose; };
 
+/* Reorientar: "estou neste ponto do mapa (mx, mz), de frente para a direção myaw".
+   Usa a posição do corpo e a direção do celular agora. Precisa do celular em pé. */
+AR.reorient = function (mx, mz, myaw) {
+  const b = AR.lastBody;
+  if (!b || !AR.aligned) return 'sem-pose';
+  if (Math.abs(b.fy) > 0.7) return 'celular-deitado';
+  align(b.x, b.z, b.yaw, mx, mz, myaw);
+  return 'ok';
+};
+
 /* Modo coleta: o primeiro ponto vira a origem do mapa (0, 0), com a seta do QR apontando para -z. */
 AR.setOrigin = function (wx, wz, wyaw) { align(wx, wz, wyaw, 0, 0, 0); };
 AR.toMap = function (wx, wz) { return worldToMap(wx, wz); };
@@ -272,6 +283,7 @@ AR.startXR = async function ({ overlay, incam }) {
   AR.floorY = null; AR.floorSrc = null;
   session.addEventListener('end', onXREnd);
   renderer.xr.setReferenceSpaceType('local');
+  renderer.xr.setFramebufferScaleFactor(XR_SCALE);   // menos pixels por quadro: mais fluido (e gravando a tela)
   await renderer.xr.setSession(session);
   try {
     const viewer = await session.requestReferenceSpace('viewer');
@@ -286,6 +298,7 @@ AR.startXR = async function ({ overlay, incam }) {
 function onXREnd() {
   hitSource?.cancel?.(); hitSource = null;
   AR.stopScan();
+  if (pendingRead) { try { renderer.getContext().deleteSync(pendingRead.fence); } catch { /* ok */ } pendingRead = null; qrBusy = 0; }
   AR.session = null; AR.mode = null; AR.aligned = false; AR.incam = false;
   world.visible = false;
   camBinding = null;
@@ -367,15 +380,16 @@ function camScan(frame, pose, t) {
     if (scanStopAt && now > scanStopAt) { AR.stopScan(); AR.onScanState?.('found'); return; }
     if (!scanStopAt && now > scanUntil) { AR.stopScan(); AR.onScanState?.('timeout'); return; }
   }
+  const gl = renderer.getContext();
+  pollReadback(gl, now);
   const manual = AR.scanning;
   if (!manual && !AR.autoScan && !AR.mapping) return;
-  // Um quadro por vez: só manda outro quando o worker devolver o anterior.
+  // Um quadro por vez: só pega outro quando o worker devolver o anterior.
   if (qrBusy && now - qrBusy < 1500) return;
   if (now - lastCamScan < (manual ? 150 : 300) || (!AR.venue && !AR.mapping)) return;
   const view = pose.views[0];
   if (!view?.camera || !getQrWorker()) return;
   lastCamScan = now;
-  const gl = renderer.getContext();
   try {
     camBinding ||= new XRWebGLBinding(AR.session, gl);
     const camTex = camBinding.getCameraImage(view.camera);
@@ -395,8 +409,13 @@ function camScan(frame, pose, t) {
     gl.useProgram(C.prog); gl.bindVertexArray(C.vao);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, camTex); gl.uniform1i(C.uT, 0); gl.uniform1f(C.uF, flip ? 1 : 0); gl.uniform1f(C.uZ, zoom);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
-    const px = new Uint8Array(w * h * 4);
-    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    // Leitura assíncrona (PBO + fence): a GPU copia em segundo plano, sem travar o quadro.
+    if (!C.pbo) { C.pbo = gl.createBuffer(); gl.bindBuffer(gl.PIXEL_PACK_BUFFER, C.pbo); gl.bufferData(gl.PIXEL_PACK_BUFFER, w * h * 4, gl.STREAM_READ); }
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, C.pbo);
+    gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, 0);
+    gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
     gl.bindVertexArray(null);
     renderer.resetState();
     AR.incamStats.frames++;
@@ -404,14 +423,30 @@ function camScan(frame, pose, t) {
     const job = ++qrJob;
     qrJobs.set(job, { w, h, flip, manual, zoom, view: { projectionMatrix: Float32Array.from(view.projectionMatrix), transform: { matrix: Float32Array.from(view.transform.matrix) } } });
     qrBusy = now;
-    qrWorker.postMessage({ job, buf: px.buffer, w, h }, [px.buffer]);
+    pendingRead = { C, fence, job, w, h, t: now };
   } catch (e) {
     renderer.resetState();
     if (AR.debug) console.warn('camScan', e);
   }
 }
 
-let qrWorker = null, qrJob = 0, qrBusy = 0;
+let qrWorker = null, qrJob = 0, qrBusy = 0, pendingRead = null;
+
+// Quando a cópia da GPU terminar, manda os pixels para o worker decodificar.
+function pollReadback(gl, now) {
+  const p = pendingRead;
+  if (!p) return;
+  const st = gl.clientWaitSync(p.fence, 0, 0);
+  if (st === gl.TIMEOUT_EXPIRED) { if (now - p.t > 1500) { gl.deleteSync(p.fence); pendingRead = null; qrBusy = 0; qrJobs.delete(p.job); } return; }
+  gl.deleteSync(p.fence);
+  pendingRead = null;
+  if (st === gl.WAIT_FAILED) { qrBusy = 0; qrJobs.delete(p.job); return; }
+  const px = new Uint8Array(p.w * p.h * 4);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, p.C.pbo);
+  gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px);
+  gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null);
+  qrWorker.postMessage({ job: p.job, buf: px.buffer, w: p.w, h: p.h }, [px.buffer]);
+}
 const qrJobs = new Map();
 function getQrWorker() {
   if (qrWorker) return qrWorker;
@@ -627,9 +662,14 @@ window.addEventListener('keydown', e => { if (AR.mode === 'fallback') keys.add(e
 window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
 
 /* ------------------------------- LOOP ------------------------------- */
-let lastT = 0;
+let lastT = 0, drewLast = false;
 renderer.setAnimationLoop((t, frame) => {
   const dt = Math.min(0.1, (t - lastT) / 1000); lastT = t;
+  if (!AR.mode && !renderer.xr.isPresenting) {   // fora do AR (hub, telas): não desenha nada
+    if (drewLast) { renderer.clear(); drewLast = false; }
+    return;
+  }
+  drewLast = true;
   if (AR.mode === 'fallback' && !renderer.xr.isPresenting) updateFallbackCamera(dt);
 
   let vp = null, vq = null, xrPose = null;
@@ -663,7 +703,8 @@ renderer.setAnimationLoop((t, frame) => {
       // Posição do corpo: recua na direção da câmera (zero com o celular apontado para o chão).
       const back = AR.mode === 'xr' ? BODY_BACK : 0;
       _f.set(0, 0, -1).applyQuaternion(_q);
-      const [mx, mz] = worldToMap(vp.x - _f.x * back, vp.z - _f.z * back);
+      AR.lastBody = { x: vp.x - _f.x * back, z: vp.z - _f.z * back, yaw: wyaw, fy: _f.y };
+      const [mx, mz] = worldToMap(AR.lastBody.x, AR.lastBody.z);
       AR.onPose?.({ x: mx, z: mz, yaw: wyaw - AR.alpha, height: vp.y - (AR.floorY ?? 0) });
     }
   }

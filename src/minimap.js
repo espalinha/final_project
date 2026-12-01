@@ -7,8 +7,8 @@ const C = {
   qr: '#e2e8f0', dest: '#22c55e', warn: '#f59e0b', user: '#ffffff', userRing: 'rgba(56,189,248,0.28)',
 };
 
-export function setupCanvas(canvas) {
-  const dpr = Math.min(devicePixelRatio || 1, 3);
+export function setupCanvas(canvas, maxDpr = 3) {
+  const dpr = Math.min(devicePixelRatio || 1, maxDpr);
   const r = canvas.getBoundingClientRect();
   const W = Math.max(10, r.width), H = Math.max(10, r.height);
   if (canvas.width !== Math.round(W * dpr) || canvas.height !== Math.round(H * dpr)) {
@@ -197,7 +197,7 @@ export function drawPlan(canvas, venue, o = {}) {
 
 // Minimapa de navegação: usuário fixo, mapa gira (frente = cima).
 export function drawNav(canvas, venue, o) {
-  const { g, W, H } = setupCanvas(canvas);
+  const { g, W, H } = setupCanvas(canvas, 1.5);   // no AR: menos pixels, redesenhado várias vezes por segundo
   const u = o.user;
   const S = o.scale || H / 6;
   const ox = W / 2, oy = H * 0.62;
