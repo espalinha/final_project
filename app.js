@@ -24,6 +24,7 @@ const S = {
   venues: [], cache: {}, venue: null, dest: null, here: null, planFloor: null,
   pref: localStorage.getItem('movar.pref') || 'accessible',
   incam: params.get('incam') ? params.get('incam') !== '0' : localStorage.getItem('movar.incam') !== '0',   // padrão: ligado
+  autoScan: params.get('auto') === '1',   // leitura automática o tempo todo (teste); padrão: pelo botão
   xr: false, forceCompat: params.get('modo') === 'compat',
   route: null, alt: null, leg: null,
   nav: null,                // { startT, walked, qrs:Set, pos, along, lastDraw, projOk, seg }
@@ -388,8 +389,9 @@ async function beginNav(qrId, pose) {
       const r = await AR.startXR({ overlay: $('#overlay'), incam: S.incam });
       AR.onEnd = onXRExit;
       document.body.classList.add('ar-active');
-      if (S.incam && !r.incam) toast('Leitura contínua indisponível neste aparelho');
+      if (S.incam && !r.incam) toast('Este celular não lê QR dentro do AR: o “Ler QR” vai sair do AR para ler');
       if (!qrId && !r.incam) { await AR.endXR(); document.body.classList.remove('ar-active'); openScanner('locate'); return; }
+      if (!qrId) startArScan(10 * 60000);   // localização inicial: procura até achar
       showScreen(null);
       $('#hud').classList.remove('hidden');
       return;
@@ -419,8 +421,31 @@ function onXRExit() {
   if (S.nav) { S.nav = null; showScreen('screenPreview'); renderPreview(); toast('Navegação pausada'); }
 }
 
+/* Ler QR sem sair do AR (camera-access): procura por alguns segundos com a mira na tela. */
+function startArScan(ms = 12000) {
+  AR.scanNow(ms);
+  $('#locTitle').textContent = S.nav?.hasRoute ? 'Procurando QR…' : 'Aponte a câmera para um QR no chão';
+  $('#locSub').textContent = 'Fique perto dele e aponte o celular de cima, com o QR inteiro na tela.';
+  $('#localizing').classList.remove('hidden');
+  $('#btnHudScan').textContent = '✕ Parar leitura';
+  $('#btnHudScan').classList.remove('pulse');
+}
+
+function endArScan(state) {
+  $('#btnHudScan').textContent = '⌗ Ler QR';
+  if (state === 'timeout') {
+    if (!S.nav?.hasRoute) { startArScan(10 * 60000); return; }
+    toast('Não achei o QR. Chegue mais perto e aponte o celular para ele, de cima.', 2600);
+  }
+  if (S.nav?.hasRoute) $('#localizing').classList.add('hidden');
+}
+
 async function onHudScan() {
-  if (AR.incam) { toast('A leitura é contínua: aponte a câmera para um QR no chão.'); return; }
+  if (AR.incam) {
+    if (AR.scanning && S.nav?.hasRoute) { AR.stopScan(); endArScan('cancel'); return; }
+    startArScan();
+    return;
+  }
   $('#hud').classList.add('hidden');
   if (AR.mode === 'xr') {
     await AR.endXR();
@@ -439,6 +464,8 @@ function onScanCancel() {
 
 async function stopNav() {
   hideQrPrompt();
+  AR.stopScan();
+  $('#btnHudScan').textContent = '⌗ Ler QR';
   $('#hud').classList.add('hidden');
   if (AR.mode === 'xr') { await AR.endXR(); document.body.classList.remove('ar-active'); }
   if (AR.mode === 'fallback') { AR.stopFallback($('#bgVideo')); Cam.stop(); }
@@ -493,6 +520,7 @@ function onPose(m) {
     $('#debugInfo').textContent =
       `${AR.mode}  x ${m.x.toFixed(2)} z ${m.z.toFixed(2)}\nyaw ${(m.yaw * 180 / Math.PI).toFixed(0)}°  h ${m.height.toFixed(2)} m\nchão: ${AR.floorSrc}  off ${pr.off.toFixed(2)}` +
       `\núltimo QR: ${nav.fix ? nav.fix.id + ' há ' + ((now - nav.fix.t) / 1000).toFixed(0) + ' s' : '—'}` +
+      (nav.fix && S.venue.byId[nav.fix.id] ? `\nrégua: ${dist(p, [S.venue.byId[nav.fix.id].x, S.venue.byId[nav.fix.id].z]).toFixed(2)} m do ${nav.fix.id}` : '') +
       (nav.fix?.samples ? ` (${nav.fix.samples} leit., ${nav.fix.dist.toFixed(1)} m)` : '') +
       (AR.incam ? `\nincam ${AR.incamStats.frames}/${AR.incamStats.found} flip ${AR.incamStats.flip}${AR.incamStats.reject ? ' rej ' + AR.incamStats.reject : ''}` : '');
   }
@@ -507,8 +535,9 @@ function onQRInAR(id, info = { first: true }) {
   (nav.skip ||= new Set()).add(id);
   const prompted = nav.prompt?.id === id;
   if (prompted) confirmQrPrompt(id);
+  if (AR.scanning) { $('#locTitle').textContent = `✓ ${qrLabel(id)}`; $('#locSub').textContent = 'Segure só mais um instante…'; }
   if (!info.first && nav.hasRoute) return;
-  $('#localizing').classList.add('hidden');
+  if (!AR.scanning) $('#localizing').classList.add('hidden');
   const prevFloor = S.leg?.floor;
   const known = S.here === id && S.route && nav.hasRoute && S.leg?.ids.includes(id);
   const rerouted = known ? false : setRouteFrom(id);
@@ -544,7 +573,7 @@ function updateQrPrompt(p, floor, now) {
   nav.prompt = { id: best.id, t: now };
   AR.highlightQr(best.id);
   $('#qrPromptTitle').textContent = `QR ${qrLabel(best.id)} por perto`;
-  $('#qrPromptSub').textContent = AR.incam ? 'Aponte a câmera para ele no chão para confirmar sua posição.' : 'Fique em cima dele e toque em “Ler QR” para confirmar sua posição.';
+  $('#qrPromptSub').textContent = AR.incam ? 'Pare perto dele, toque em “Ler QR” e aponte o celular para ele, de cima.' : 'Fique em cima dele e toque em “Ler QR” para confirmar sua posição.';
   $('#qrPrompt').className = 'qr-prompt';
   $('#qrPrompt .qp-icon').textContent = '⌗';
   $('#btnHudScan').classList.add('pulse');
@@ -831,6 +860,8 @@ async function init() {
   AR.debug = DEBUG;
   AR.onPose = m => (S.map ? onMapPose(m) : onPose(m));
   AR.onQR = onQRInAR;
+  AR.onScanState = endArScan;
+  AR.autoScan = S.autoScan;
   AR.onQRWorld = onMapQR;
   $('#overlay').addEventListener('beforexrselect', e => e.preventDefault());
 

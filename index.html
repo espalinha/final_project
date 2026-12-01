@@ -71,8 +71,8 @@
         <summary>Configurações</summary>
         <label class="switch-row">
           <span>
-            <b>Leitura contínua do QR</b><br>
-            <span class="muted small">Recomendado. O app lê os QRs do chão sem sair do AR e corrige sua posição a cada QR. Desligue se o celular não suportar.</span>
+            <b>Ler QR dentro do AR</b><br>
+            <span class="muted small">Recomendado. O botão “Ler QR” lê o QR sem sair do AR e corrige sua posição. Desligue se o celular não suportar.</span>
           </span>
           <input type="checkbox" id="optIncam">
         </label>
@@ -193,8 +193,8 @@
 
       <div id="localizing" class="localizing hidden">
         <div class="loc-ring"></div>
-        <b>Aponte a câmera para um QR no chão</b>
-        <span class="small">Ele pode estar a 1 m de você. A rota aparece assim que o Movar souber onde você está.</span>
+        <b id="locTitle">Aponte a câmera para um QR no chão</b>
+        <span id="locSub" class="small">Fique perto dele e aponte o celular de cima. A rota aparece assim que o Movar souber onde você está.</span>
       </div>
 
       <div id="debugInfo" class="debug hidden"></div>

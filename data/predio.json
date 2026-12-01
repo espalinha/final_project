@@ -1,7 +1,7 @@
 {
   "id": "predio",
   "name": "Prédio",
-  "_comment": "Hall dos andares 1 a 3 (o layout se repete). Medido em passos (~0,5 m/passo): corredor 8,4 m, bloco da escada 3,5 m. Portas pelo desenho à mão (escalado para 8,4 m): x1 3,9 m, x2 5,0 m, x3 6,8 m, x4 7,7 m. Metros: origem na parede oposta à janela, -z = para a janela, +x = lado dos aptos x1/x3. Escada: a do canto sobe; a colada no x1 chega do andar de baixo. QRs com a seta FRENTE para a janela (headingDeg 0). Largura do corredor (1,4 m) e fundo do bloco da escada (1,3 m) são estimados.",
+  "_comment": "Hall dos andares 1 a 3 (o layout se repete), medido em 1/12 a partir da parede da janela: corredor 11,3 m (porta do AP31 6,6–7,5 m + 0,2 m até a escada + escada que chega do 2º 1,15 m + parede 1,30 m + escada que sobe para o 4º 1,15 m). Portas de 90 cm com batentes (início–fim): AP34 0,3–1,2; AP33 3,9–4,8; AP32 5,0–5,9; AP31 6,6–7,5. QRs: Q3 0,5 m; Q2 3,6 m; Q1 9,5 m (entre as escadas). Metros: origem na parede oposta à janela (fim do corredor), -z = para a janela, +x = lado dos aptos x1/x3 e das escadas. Largura do corredor (1,4 m) e fundo do bloco da escada (1,3 m) são estimados. QRs com a seta FRENTE para a janela (headingDeg 0).",
   "qrSizeM": 0.15,
   "startFloor": 3,
   "floors": [
@@ -60,18 +60,18 @@
       {
         "id": "CE",
         "x": 0.0,
-        "z": -0.6
+        "z": -0.575
       },
       {
         "id": "ESC",
         "x": 0.55,
-        "z": -0.6,
+        "z": -0.575,
         "label": "Escada que sobe (canto)"
       },
       {
         "id": "Q1",
         "x": 0.0,
-        "z": -1.6,
+        "z": -1.8,
         "qr": true,
         "headingDeg": 0,
         "label": "Escadaria",
@@ -80,28 +80,28 @@
       {
         "id": "CB",
         "x": 0.0,
-        "z": -3.0
+        "z": -3.025
       },
       {
         "id": "B",
         "x": 0.55,
-        "z": -3.0,
+        "z": -3.025,
         "label": "Escada que chega de baixo (ao lado do x1)"
       },
       {
         "id": "C1",
         "x": 0.0,
-        "z": -3.9
+        "z": -4.25
       },
       {
         "id": "C2",
         "x": 0.0,
-        "z": -5.0
+        "z": -5.85
       },
       {
         "id": "Q2",
         "x": 0.0,
-        "z": -5.9,
+        "z": -7.7,
         "qr": true,
         "headingDeg": 0,
         "label": "Meio do hall",
@@ -110,17 +110,17 @@
       {
         "id": "C3",
         "x": 0.0,
-        "z": -6.8
+        "z": -6.95
       },
       {
         "id": "C4",
         "x": 0.0,
-        "z": -7.7
+        "z": -10.55
       },
       {
         "id": "Q3",
         "x": 0.0,
-        "z": -8.05,
+        "z": -10.8,
         "qr": true,
         "headingDeg": 0,
         "label": "Janela",
@@ -129,29 +129,25 @@
       {
         "id": "D1",
         "x": 0.55,
-        "z": -3.9
+        "z": -4.25
       },
       {
         "id": "D2",
         "x": -0.55,
-        "z": -5.0
+        "z": -5.85
       },
       {
         "id": "D3",
         "x": 0.55,
-        "z": -6.8
+        "z": -6.95
       },
       {
         "id": "D4",
         "x": -0.55,
-        "z": -7.7
+        "z": -10.55
       }
     ],
     "edges": [
-      {
-        "a": "CE",
-        "b": "ESC"
-      },
       {
         "a": "CE",
         "b": "Q1"
@@ -159,10 +155,6 @@
       {
         "a": "Q1",
         "b": "CB"
-      },
-      {
-        "a": "CB",
-        "b": "B"
       },
       {
         "a": "CB",
@@ -174,19 +166,27 @@
       },
       {
         "a": "C2",
-        "b": "Q2"
-      },
-      {
-        "a": "Q2",
         "b": "C3"
       },
       {
         "a": "C3",
+        "b": "Q2"
+      },
+      {
+        "a": "Q2",
         "b": "C4"
       },
       {
         "a": "C4",
         "b": "Q3"
+      },
+      {
+        "a": "CE",
+        "b": "ESC"
+      },
+      {
+        "a": "CB",
+        "b": "B"
       },
       {
         "a": "C1",
@@ -257,35 +257,35 @@
         ],
         [
           -0.7,
-          -8.4
+          -11.3
         ],
         [
           0.7,
-          -8.4
+          -11.3
         ],
         [
           0.7,
-          -3.5
+          -3.6
         ]
       ],
       [
         [
           0.7,
-          -1.0
+          -1.15
         ],
         [
           0.7,
-          -2.6
+          -2.45
         ]
       ],
       [
         [
           0.7,
-          -3.5
+          -3.6
         ],
         [
           2.0,
-          -3.5
+          -3.6
         ],
         [
           2.0,
@@ -306,25 +306,25 @@
       {
         "name": "janela",
         "x": 0.0,
-        "z": -8.75
+        "z": -11.8
       }
     ]
   },
-  "_comment0": "Térreo (desenho à mão da entrada): porta dupla na parede curta, escadinha na metade de baixo do hall subindo para a frente (degrau), trecho reto até a parede do fundo e, no canto, a escada que sobe e vira à esquerda até o 1º andar. Referencial: -z = da porta para dentro, -x = lado da escada. Comprimento (~8 m = largura do prédio, falta medir em passos) e fundo do hall (~2,2 m) estimados pela proporção do desenho.",
-  "_comment4": "4º andar (desenho à mão): hall com a escada chegando por baixo, à esquerda (lado do AP41). Depósito: porta na parede do fundo do hall. AP41: porta na parede de baixo, ~2,5 m. Terraço (varal): porta no fim do hall. Mesmo referencial dos andares 1–3 (-z = para o terraço, +x = lado do AP41). Comprimento ~4,6 m (croqui) e largura ~1,6 m (proporção do desenho) são estimados.",
+  "_comment0": "Térreo (desenho à mão da entrada): porta dupla na parede curta, escadinha na metade de baixo do hall subindo para a frente (degrau), trecho reto até a parede do fundo e, no canto, a escada que sobe e vira à esquerda até o 1º andar. Referencial: -z = da porta para dentro, -x = lado da escada. Comprimento (~8 m = largura do prédio, falta medir em passos) e fundo do hall (~2,2 m) estimados pela proporção do desenho. Comprimentos estimados na proporção do corredor (10,4 m).",
+  "_comment4": "4º andar (desenho à mão): hall com a escada chegando por baixo, à esquerda (lado do AP41). Depósito: porta na parede do fundo do hall. AP41: porta na parede de baixo, ~2,5 m. Terraço (varal): porta no fim do hall. Mesmo referencial dos andares 1–3 (-z = para o terraço, +x = lado do AP41). Comprimento 4,2 m do depósito à porta do terraço (medido em 1/12) e largura ~1,6 m (proporção do desenho) são estimados.",
   "nodes": [
     {
       "id": "0-DOOR",
       "floor": 0,
       "x": 0.3,
-      "z": -0.1,
+      "z": -0.13,
       "label": "Porta dupla de entrada"
     },
     {
       "id": "0-Q1",
       "floor": 0,
       "x": 0.45,
-      "z": -1.5,
+      "z": -2.01,
       "qr": true,
       "headingDeg": 0,
       "label": "Entrada",
@@ -334,21 +334,21 @@
       "id": "0-S1",
       "floor": 0,
       "x": 0.45,
-      "z": -3.9,
+      "z": -5.25,
       "label": "Pé da escadinha"
     },
     {
       "id": "0-S2",
       "floor": 0,
       "x": 0.45,
-      "z": -5.9,
+      "z": -7.94,
       "label": "Topo da escadinha"
     },
     {
       "id": "0-Q2",
       "floor": 0,
       "x": 0.2,
-      "z": -6.4,
+      "z": -8.61,
       "qr": true,
       "headingDeg": 0,
       "label": "Antes da escada",
@@ -358,33 +358,33 @@
       "id": "0-C",
       "floor": 0,
       "x": -0.6,
-      "z": -7.1
+      "z": -9.55
     },
     {
       "id": "0-ESC",
       "floor": 0,
       "x": -1.1,
-      "z": -7.1,
+      "z": -9.55,
       "label": "Escada para o 1º"
     },
     {
       "id": "4-ESC",
       "floor": 4,
       "x": 0.6,
-      "z": -0.6,
+      "z": -0.55,
       "label": "Saída da escada"
     },
     {
       "id": "4-M0",
       "floor": 4,
       "x": 0.0,
-      "z": -0.6
+      "z": -0.55
     },
     {
       "id": "4-Q1",
       "floor": 4,
       "x": 0.0,
-      "z": -1.6,
+      "z": -1.46,
       "qr": true,
       "headingDeg": 0,
       "label": "Topo da escada",
@@ -394,25 +394,25 @@
       "id": "4-C41",
       "floor": 4,
       "x": 0.0,
-      "z": -2.5
+      "z": -2.28
     },
     {
       "id": "4-D41",
       "floor": 4,
       "x": 0.65,
-      "z": -2.5
+      "z": -2.28
     },
     {
       "id": "4-DEP",
       "floor": 4,
       "x": 0.0,
-      "z": -0.1
+      "z": -0.09
     },
     {
       "id": "4-VAR",
       "floor": 4,
       "x": 0.0,
-      "z": -4.5
+      "z": -4.11
     }
   ],
   "edges": [
@@ -490,11 +490,11 @@
         ],
         [
           -0.8,
-          -4.6
+          -4.2
         ],
         [
           -0.3,
-          -4.6
+          -4.2
         ]
       ]
     },
@@ -503,15 +503,15 @@
       "pts": [
         [
           0.35,
-          -4.6
+          -4.2
         ],
         [
           0.8,
-          -4.6
+          -4.2
         ],
         [
           0.8,
-          -0.94
+          -0.86
         ]
       ]
     },
@@ -520,19 +520,19 @@
       "pts": [
         [
           0.8,
-          -0.94
+          -0.86
         ],
         [
           1.6,
-          -0.94
+          -0.86
         ],
         [
           1.6,
-          0.72
+          0.66
         ],
         [
           0.8,
-          0.72
+          0.66
         ],
         [
           0.8,
@@ -557,7 +557,7 @@
         ],
         [
           -1.1,
-          -6.5
+          -8.75
         ]
       ]
     },
@@ -566,15 +566,15 @@
       "pts": [
         [
           -1.1,
-          -7.75
+          -10.42
         ],
         [
           -1.1,
-          -8.0
+          -10.77
         ],
         [
           1.1,
-          -8.0
+          -10.77
         ],
         [
           1.1,
@@ -591,19 +591,19 @@
       "pts": [
         [
           -0.24,
-          -3.9
+          -5.25
         ],
         [
           -0.24,
-          -5.9
+          -7.94
         ],
         [
           0.15,
-          -6.1
+          -8.2
         ],
         [
           1.1,
-          -5.9
+          -7.94
         ]
       ]
     },
@@ -612,19 +612,19 @@
       "pts": [
         [
           -1.1,
-          -6.5
+          -8.75
         ],
         [
           -3.2,
-          -6.5
+          -8.75
         ],
         [
           -3.2,
-          -7.75
+          -10.42
         ],
         [
           -1.1,
-          -7.75
+          -10.42
         ]
       ]
     }
@@ -634,43 +634,43 @@
       "floor": 4,
       "name": "Escada",
       "x": 1.2,
-      "z": -0.1
+      "z": -0.09
     },
     {
       "floor": 4,
       "name": "Depósito",
       "x": -1.35,
-      "z": -1.6
+      "z": -1.46
     },
     {
       "floor": 4,
       "name": "AP 41",
       "x": 1.75,
-      "z": -3.0
+      "z": -2.74
     },
     {
       "floor": 4,
       "name": "Terraço",
       "x": 0.0,
-      "z": -5.4
+      "z": -4.93
     },
     {
       "floor": 0,
       "name": "escadinha →",
       "x": 0.8,
-      "z": -4.9
+      "z": -6.6
     },
     {
       "floor": 0,
       "name": "Escada ↑ 1º",
       "x": -2.15,
-      "z": -7.1
+      "z": -9.55
     },
     {
       "floor": 0,
       "name": "porta dupla",
       "x": 0.0,
-      "z": 0.45
+      "z": 0.6
     }
   ],
   "destinations": [
