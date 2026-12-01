@@ -98,13 +98,14 @@ function drawScene(g, P, S, venue, o) {
   venue.destinations.filter(d => d.floor === floor).forEach(d => {
     const n = venue.byId[d.node];
     const [x, y] = P(n.x, n.z);
-    const sel = o.dest?.id === d.id;
-    g.beginPath(); g.arc(x, y, sel ? 11 : 8, 0, Math.PI * 2);
-    g.fillStyle = sel ? C.dest : 'rgba(34,197,94,0.25)'; g.fill();
-    g.strokeStyle = C.dest; g.lineWidth = 2; g.stroke();
+    const sel = o.dest?.id === d.id, near = o.nearDest === d.id;
+    const col = near && !sel ? C.route : C.dest;
+    g.beginPath(); g.arc(x, y, sel || near ? 11 : 8, 0, Math.PI * 2);
+    g.fillStyle = sel ? C.dest : near ? 'rgba(56,189,248,0.45)' : 'rgba(34,197,94,0.25)'; g.fill();
+    g.strokeStyle = col; g.lineWidth = near ? 3 : 2; g.stroke();
     g.font = `${sel ? 12 : 10}px system-ui`; g.fillText(d.icon || '•', x, y + 1);
     if (o.labels !== false || sel) {
-      g.font = '700 10px system-ui'; g.fillStyle = '#bbf7d0';
+      g.font = `${near ? 800 : 700} ${near ? 11 : 10}px system-ui`; g.fillStyle = near && !sel ? '#bae6fd' : '#bbf7d0';
       const dir = o.labelDir?.(n);   // direção (na tela) para afastar o rótulo do corredor
       if (dir) {
         const r = sel ? 18 : 15;
@@ -114,6 +115,17 @@ function drawScene(g, P, S, venue, o) {
       } else g.fillText(d.name, x, y - (sel ? 18 : 15));
     }
   });
+}
+
+// Etiqueta azul "Você está aqui" (fundo sólido para ficar legível por cima do resto).
+export function herePill(g, x, y, text = 'Você está aqui') {
+  g.save();
+  g.font = '800 12px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  const w = g.measureText(text).width + 18, h = 22;
+  g.fillStyle = '#0284c7'; g.strokeStyle = '#e0f2fe'; g.lineWidth = 1.5;
+  g.beginPath(); g.roundRect(x - w / 2, y - h / 2, w, h, 11); g.fill(); g.stroke();
+  g.fillStyle = '#fff'; g.fillText(text, x, y + 0.5);
+  g.restore();
 }
 
 function drawUser(g, x, y, ang, scale = 1) {
@@ -155,7 +167,31 @@ export function drawPlan(canvas, venue, o = {}) {
     return [u, v];
   };
   drawScene(g, P, S, venue, { ...o, floor, rot: th, labelDir });
-  if (o.user && o.user.floor === floor) { const [x, y] = P(o.user.x, o.user.z); drawUser(g, x, y, -(o.user.yaw ?? 0) + th, 0.8); }
+  if (o.user && o.user.floor === floor) {
+    const [x, y] = P(o.user.x, o.user.z);
+    if (o.youAreHere) {
+      g.fillStyle = 'rgba(56,189,248,0.18)'; g.beginPath(); g.arc(x, y, 20, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = 'rgba(56,189,248,0.8)'; g.lineWidth = 2; g.stroke();
+    }
+    drawUser(g, x, y, -(o.user.yaw ?? 0) + th, o.youAreHere ? 1 : 0.8);
+    if (o.youAreHere) {
+      // etiqueta no lugar mais livre ao redor (longe de portas, QRs e escadas)
+      const marks = [...venue.destinations.map(d => venue.byId[d.node]), ...venue.qrs, ...stairsOn(venue, floor).map(s => s.node)]
+        .filter(n => n && n.floor === floor).map(n => P(n.x, n.z));
+      const top = o.padTop ?? 56;
+      const cands = [[0, 46], [0, -46], [-96, 0], [96, 0], [-80, 40], [80, 40], [-80, -40], [80, -40]]
+        .map(([dx, dy]) => [x + dx, y + dy])
+        .filter(([px, py]) => px > 62 && px < W - 62 && py > top && py < H - pb - 14);
+      let best = cands[0] || [x, y + 46], bs = -1;
+      for (const c of cands) {
+        const sc = Math.min(...marks.map(m => Math.hypot((m[0] - c[0]) / 2.2, m[1] - c[1])));   // pílula é larga: pesa menos o eixo x
+        if (sc > bs) { bs = sc; best = c; }
+      }
+      g.strokeStyle = '#e0f2fe'; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(best[0], best[1]); g.stroke();
+      herePill(g, best[0], best[1]);
+    }
+  }
   return { P, S };
 }
 

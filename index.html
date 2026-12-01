@@ -71,8 +71,8 @@
         <summary>Configurações</summary>
         <label class="switch-row">
           <span>
-            <b>Leitura contínua em AR</b><br>
-            <span class="muted small">Experimental: corrige a posição ao ver um QR, sem sair do AR.</span>
+            <b>Leitura contínua do QR</b><br>
+            <span class="muted small">Recomendado. O app lê os QRs do chão sem sair do AR e corrige sua posição a cada QR. Desligue se o celular não suportar.</span>
           </span>
           <input type="checkbox" id="optIncam">
         </label>
@@ -194,12 +194,16 @@
       <div id="localizing" class="localizing hidden">
         <div class="loc-ring"></div>
         <b>Aponte a câmera para um QR no chão</b>
-        <span class="small">A rota aparece assim que o Movar souber onde você está.</span>
+        <span class="small">Ele pode estar a 1 m de você. A rota aparece assim que o Movar souber onde você está.</span>
       </div>
 
       <div id="debugInfo" class="debug hidden"></div>
 
       <div class="hud-bottom">
+        <div id="qrPrompt" class="qr-prompt hidden">
+          <div class="qp-icon">⌗</div>
+          <div><b id="qrPromptTitle"></b><span id="qrPromptSub"></span></div>
+        </div>
         <div id="hudInstr" class="instruction">
           <div id="hudIcon" class="instr-icon">↑</div>
           <div class="instr-text">

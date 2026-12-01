@@ -2,7 +2,7 @@
    os andares, destinos e a rota completa. Canvas 2D (não usa WebGL, não disputa com o AR).
    Cada andar tem seu próprio referencial; para empilhar, os andares são encaixados pelas
    escadas (o pé de uma escada fica embaixo do topo dela) e podem ter uma rotação "rot3d". */
-import { setupCanvas, stairsOn } from './minimap.js';
+import { setupCanvas, stairsOn, herePill } from './minimap.js';
 
 const FLOOR_GAP = 3.4, WALL_H = 0.55, TILT_SIN = 0.5, TILT_COS = 0.87;
 const C = {
@@ -67,10 +67,10 @@ export function draw3D(canvas, venue, o = {}) {
   if (!all.length) return;
   const minU = Math.min(...all.map(p => p[0])), maxU = Math.max(...all.map(p => p[0]));
   const minV = Math.min(...all.map(p => p[1])), maxV = Math.max(...all.map(p => p[1]));
-  const padL = 64, padR = 16, padY = 22, pb = o.padBottom || 0;
-  const S = Math.min((W - padL - padR) / (maxU - minU || 1), (H - 2 * padY - pb) / (maxV - minV || 1));
+  const padL = 64, padR = 16, padY = 22, pt = o.youAreHere && o.user ? 54 : padY, pb = o.padBottom || 0;
+  const S = Math.min((W - padL - padR) / (maxU - minU || 1), (H - pt - padY - pb) / (maxV - minV || 1));
   const ox = padL + ((W - padL - padR) - (maxU - minU) * S) / 2 - minU * S;
-  const oy = padY + ((H - 2 * padY - pb) - (maxV - minV) * S) / 2 - minV * S;
+  const oy = pt + ((H - pt - padY - pb) - (maxV - minV) * S) / 2 - minV * S;
   const P = (f, x, z, h = 0) => { const p = proj(f, x, z, h); return [ox + p[0] * S, oy + p[1] * S, p[2]]; };
 
   const legs = o.legs || [];
@@ -82,6 +82,7 @@ export function draw3D(canvas, venue, o = {}) {
     placed.push(r); return true;
   };
   g.lineJoin = 'round'; g.lineCap = 'round';
+  let here = null;   // posição na tela do "você está aqui" (etiqueta desenhada por último, por cima de tudo)
 
   for (const f of floors) {
     const b = box[f]; if (!b) continue;
@@ -132,20 +133,20 @@ export function draw3D(canvas, venue, o = {}) {
     });
 
     // destinos (pinos)
-    venue.destinations.filter(d => d.floor === f).forEach(d => {
+    venue.destinations.filter(d => d.floor === f).sort((a, b) => (b.id === o.nearDest) - (a.id === o.nearDest)).forEach(d => {
       const n = venue.byId[d.node];
-      const sel = o.dest?.id === d.id;
+      const sel = o.dest?.id === d.id, near = o.nearDest === d.id && !sel;
       const [x, y] = P(f, n.x, n.z, 0);
       const [, yt] = P(f, n.x, n.z, sel ? 1.0 : 0.6);
-      g.strokeStyle = C.dest; g.lineWidth = sel ? 2.5 : 1.5;
+      g.strokeStyle = near ? C.route : C.dest; g.lineWidth = sel || near ? 2.5 : 1.5;
       g.beginPath(); g.moveTo(x, y); g.lineTo(x, yt); g.stroke();
-      g.fillStyle = sel ? C.dest : 'rgba(34,197,94,0.35)';
-      g.beginPath(); g.arc(x, yt, sel ? 7 : 4.5, 0, Math.PI * 2); g.fill(); g.stroke();
-      if (sel || (!dim && o.labels !== false && (focus == null || f === focus))) {
-        g.font = `${sel ? 800 : 600} ${sel ? 12 : 9.5}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'bottom';
+      g.fillStyle = sel ? C.dest : near ? C.route : 'rgba(34,197,94,0.35)';
+      g.beginPath(); g.arc(x, yt, sel || near ? 6 : 4.5, 0, Math.PI * 2); g.fill(); g.stroke();
+      if (sel || near || (!dim && o.labels !== false && (focus == null || f === focus))) {
+        g.font = `${sel || near ? 800 : 600} ${sel ? 12 : near ? 11 : 9.5}px system-ui`; g.textAlign = 'center'; g.textBaseline = 'bottom';
         const text = sel ? `${d.icon || ''} ${d.name}` : d.name, ty = yt - (sel ? 9 : 6);
-        if (fits(x, ty, g.measureText(text).width, sel ? 13 : 11) || sel) {
-          g.fillStyle = sel ? '#bbf7d0' : C.label;
+        if (fits(x, ty, g.measureText(text).width, sel ? 13 : 11) || sel || near) {
+          g.fillStyle = sel ? '#bbf7d0' : near ? '#bae6fd' : C.label;
           g.fillText(text, x, ty);
         }
       }
@@ -154,7 +155,8 @@ export function draw3D(canvas, venue, o = {}) {
     // você está aqui
     if (o.user && o.user.floor === f) {
       const [x, y] = P(f, o.user.x, o.user.z, 0.05);
-      g.fillStyle = 'rgba(56,189,248,0.3)'; g.beginPath(); g.ellipse(x, y, 13, 7, 0, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(56,189,248,0.3)'; g.beginPath(); g.ellipse(x, y, o.youAreHere ? 20 : 13, o.youAreHere ? 11 : 7, 0, 0, Math.PI * 2); g.fill();
+      if (o.youAreHere) { g.strokeStyle = 'rgba(56,189,248,0.9)'; g.lineWidth = 1.5; g.stroke(); here = { x, y, f }; }
       g.fillStyle = '#fff'; g.strokeStyle = '#0284c7'; g.lineWidth = 2;
       g.beginPath(); g.arc(x, y - 1, 5, 0, Math.PI * 2); g.fill(); g.stroke();
     }
@@ -178,6 +180,14 @@ export function draw3D(canvas, venue, o = {}) {
     g.strokeStyle = inRoute ? C.route : 'rgba(245,158,11,0.75)'; g.lineWidth = inRoute ? 3.5 : 1.5;
     g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2); g.stroke();
     g.setLineDash([]);
+  }
+
+  if (here) {
+    // acima do marcador, deslocada para a esquerda (o canto superior direito tem o botão 3D/Planta)
+    const py = Math.max(16, here.y - 44), px = Math.min(Math.max(66, here.x - 40), W - 190);
+    g.strokeStyle = '#e0f2fe'; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(here.x, here.y - 6); g.lineTo(px, py + 11); g.stroke();
+    herePill(g, px, py);
   }
 }
 

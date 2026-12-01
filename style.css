@@ -100,6 +100,9 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
   padding: 14px; border-radius: 18px; background: var(--card); border: 1px solid var(--line); cursor: pointer;
 }
 .item:active { border-color: var(--accent); }
+.item.near { border-color: rgba(56,189,248,.75); background: linear-gradient(90deg, rgba(2,132,199,.22), var(--card) 70%); }
+.item.near .item-icon { background: rgba(2,132,199,.35); }
+.tag-here { color: var(--accent); font-weight: 800; }
 .item[disabled] { opacity: .5; cursor: default; }
 .item-icon { flex: none; width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; background: var(--card2); font-size: 24px; }
 .item-body { flex: 1; min-width: 0; }
@@ -127,7 +130,7 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
   font-size: 13px; padding: 7px 10px; border-radius: 12px;
   background: rgba(11,18,32,.85); border: 1px solid var(--line);
 }
-.here-chip.known { border-color: rgba(56,189,248,.6); }
+.here-chip.known { border-color: rgba(56,189,248,.8); background: rgba(3,40,64,.92); }
 .here-chip.static { position: static; flex: none; }
 .floor-tabs { position: absolute; top: 10px; left: 10px; right: 10px; display: flex; gap: 6px; flex-wrap: wrap; z-index: 1; }
 .floor-tabs button {
@@ -208,6 +211,24 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
 .instr-title { font-weight: 800; font-size: 19px; line-height: 1.2; }
 .instr-sub { font-size: 14px; color: #cbd5e1; }
 .hud-actions { display: grid; grid-template-columns: 1fr 1.6fr; gap: 8px; }
+
+.qr-prompt {
+  display: flex; gap: 12px; align-items: center; margin-bottom: 8px;
+  padding: 10px 12px; border-radius: 16px; background: rgba(66,52,6,.92);
+  border: 1px solid rgba(250,204,21,.8); animation: qpIn .25s ease-out;
+}
+.qr-prompt b { display: block; font-size: 16px; }
+.qr-prompt span { font-size: 13px; color: #fde68a; }
+.qr-prompt .qp-icon {
+  flex: none; width: 42px; height: 42px; border-radius: 10px; display: grid; place-items: center;
+  font-size: 24px; font-weight: 800; color: #1a1400; background: #facc15; animation: qpPulse 1.2s ease-in-out infinite;
+}
+.qr-prompt.ok { background: rgba(6,48,28,.92); border-color: rgba(34,197,94,.8); }
+.qr-prompt.ok span { color: #bbf7d0; }
+.qr-prompt.ok .qp-icon { background: #22c55e; animation: none; }
+.qr-prompt.hidden { display: none; }
+@keyframes qpIn { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes qpPulse { 50% { transform: scale(1.12); } }
 
 .localizing {
   position: absolute; left: 24px; right: 24px; top: 50%; transform: translateY(-30%);

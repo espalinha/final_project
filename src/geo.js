@@ -73,6 +73,17 @@ export function project(pts, q, lo = -Infinity, hi = Infinity) {
   return best;
 }
 
+// Ponto da polilinha a `along` metros do início.
+export function pointAt(pts, along) {
+  let acc = 0;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const L = dist(pts[i], pts[i + 1]);
+    if (acc + L >= along && L > 0) { const k = (along - acc) / L; return [pts[i][0] + (pts[i + 1][0] - pts[i][0]) * k, pts[i][1] + (pts[i + 1][1] - pts[i][1]) * k]; }
+    acc += L;
+  }
+  return pts[pts.length - 1];
+}
+
 // Corta a polilinha em `along`: [antes, depois].
 export function splitAt(pts, along) {
   if (along <= 0) return [[pts[0]], pts];

@@ -7,7 +7,7 @@
    ===================================================================== */
 import { AR, mountRenderer } from './src/ar.js';
 import { prepareVenue, findRoute, instructionAt, fmtM } from './src/router.js';
-import { project, dist, headingOf } from './src/geo.js';
+import { project, dist, headingOf, pointAt } from './src/geo.js';
 import { Scanner, Cam, parseQR, poseFromCorners, loadJsQR } from './src/qr.js';
 import { drawPlan, drawNav } from './src/minimap.js';
 import { draw3D, attachOrbit } from './src/view3d.js';
@@ -16,12 +16,14 @@ import { KIT, KIT_IDS, loadMapped, upsertMapped, deleteMapped, metaOf, buildVenu
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
 const ARRIVE_M = 0.7, OFF_ROUTE_M = 1.5, WALK_SPEED = 0.9;
+const OFF_ROUTE_MS = 2000;            // só avisa "saiu da rota" depois de 2 s fora
+const NEAR_QR_M = 1.3, FAR_QR_M = 2.6; // pede para ler o QR ao chegar perto; esquece ao se afastar
 const TAG_NAME = { escada: 'escada', degrau: 'degrau' };
 
 const S = {
   venues: [], cache: {}, venue: null, dest: null, here: null, planFloor: null,
   pref: localStorage.getItem('movar.pref') || 'accessible',
-  incam: params.get('incam') === '1' || localStorage.getItem('movar.incam') === '1',
+  incam: params.get('incam') ? params.get('incam') !== '0' : localStorage.getItem('movar.incam') !== '0',   // padrão: ligado
   xr: false, forceCompat: params.get('modo') === 'compat',
   route: null, alt: null, leg: null,
   nav: null,                // { startT, walked, qrs:Set, pos, along, lastDraw, projOk, seg }
@@ -116,6 +118,7 @@ function renderVenue() {
     `<button data-floor="${f.n}" class="${f.n === S.planFloor ? 'on' : ''} ${f.n === hereFloor ? 'here' : ''}">${f.n === 0 ? 'Térreo' : f.n + 'º'}</button>`).join('');
 
   // destinos agrupados por andar (o andar onde a pessoa está primeiro)
+  const near = nearDest();
   const floors = [...new Set(v.destinations.map(d => d.floor))].sort((a, b) =>
     (a === hereFloor ? -1 : b === hereFloor ? 1 : b - a));
   $('#destList').innerHTML = floors.map(f => {
@@ -126,7 +129,8 @@ function renderVenue() {
         meta = r ? `${fmtM(r.length)} · ~${fmtTime(r.length / WALK_SPEED)}${r.tags.length ? ' · ' + tagText(r.tags) : ''}`
           : '<span class="tag-warn">sem rota acessível</span>';
       }
-      return `<li><button class="item" data-dest="${esc(d.id)}">
+      if (near?.id === d.id) meta = `<span class="tag-here">📍 Você está aqui</span> · ${meta}`;
+      return `<li><button class="item ${near?.id === d.id ? 'near' : ''}" data-dest="${esc(d.id)}">
         <span class="item-icon">${d.icon || '📍'}</span>
         <span class="item-body"><span class="item-name">${esc(d.name)}</span><br><span class="item-meta">${meta}</span></span>
         <span class="chev">›</span></button></li>`;
@@ -134,16 +138,30 @@ function renderVenue() {
     return `<li class="dest-group ${f === hereFloor ? 'here' : ''}">${esc(FL(f))}${f === hereFloor ? ' · você está aqui' : ''}</li>${items}`;
   }).join('');
   setHereChip('#venueHere');
-  requestAnimationFrame(() => (is3d ? drawVenue3D() : drawPlan($('#venuePlan'), v, { floor: S.planFloor, viewRot: 0, hereQr: S.here, user: hereUser(), padBottom: 46, padX: 80 })));
+  requestAnimationFrame(() => (is3d ? drawVenue3D() : drawPlan($('#venuePlan'), v, { floor: S.planFloor, viewRot: 0, hereQr: S.here, user: hereUser(), nearDest: near?.id, youAreHere: true, padBottom: 46, padX: 80 })));
 }
 
 function drawVenue3D() {
   const v = S.venue;
-  draw3D($('#venue3d'), v, { padBottom: 50, yaw: S.orbit.yaw, focusFloor: S.here ? v.byId[S.here].floor : S.planFloor, hereQr: S.here, user: hereUser() });
+  draw3D($('#venue3d'), v, { padBottom: 50, yaw: S.orbit.yaw, focusFloor: S.here ? v.byId[S.here].floor : S.planFloor, hereQr: S.here, user: hereUser(), nearDest: nearDest()?.id, youAreHere: true });
 }
 function drawPreview3D() {
   const legs = S.route?.legs || [];
   draw3D($('#preview3d'), S.venue, { yaw: S.orbit.yaw, legs, dest: S.dest, hereQr: S.here, user: hereUser(), focusFloor: legs[0]?.floor ?? S.dest.floor, labels: false });
+}
+
+// Referência do "você está aqui": o destino mais próximo do QR lido, no mesmo andar (até 2,5 m).
+function nearDest() {
+  const n = S.here && S.venue.byId[S.here];
+  if (!n) return null;
+  let best = null, bd = 2.5;
+  for (const d of S.venue.destinations) {
+    const m = S.venue.byId[d.node];
+    if (!m || m.floor !== n.floor) continue;
+    const dd = dist([n.x, n.z], [m.x, m.z]);
+    if (dd < bd) { bd = dd; best = d; }
+  }
+  return best;
 }
 
 function hereUser() {
@@ -153,7 +171,9 @@ function hereUser() {
 function setHereChip(sel) {
   const el = $(sel);
   el.classList.toggle('known', !!S.here);
-  el.innerHTML = S.here ? `📍 Você está em <b>${esc(qrLabel(S.here))}</b>` : '❔ Posição desconhecida: leia um QR do chão para começar';
+  const n = S.here && S.venue.byId[S.here], near = nearDest();
+  el.innerHTML = n ? `📍 Você está aqui: <b>${esc(n.label || n.id)}</b>${near ? `, ao lado do <b>${esc(near.name)}</b>` : ''} · ${esc(FL(n.floor))}`
+    : '❔ Posição desconhecida: leia um QR do chão para começar';
 }
 
 /* --------------------------- PRÉVIA DA ROTA ------------------------- */
@@ -285,13 +305,13 @@ async function onIdentified(p) {
     const m = S.venues.find(v => v.mapped && v.raw.nodes.some(n => n.id === p.id));
     if (!m) { toast(`QR ${p.id} do kit: mapeie um local primeiro.`); return; }
     await openVenue(m.id, p.id);
-    toast(`📍 ${m.name}: você está em ${qrLabel(p.id)}`);
+    navigator.vibrate?.(60);
     return;
   }
   const meta = S.venues.find(v => v.id === p.venue);
   if (!meta) { toast('QR de um local desconhecido.'); return; }
-  await openVenue(p.venue, p.id);
-  toast(`📍 ${meta.name}: você está em ${qrLabel(p.id)}`);
+  await openVenue(p.venue, p.id);   // a faixa e o mapa mostram onde você está
+  navigator.vibrate?.(60);
 }
 
 function fillSim(purpose) {
@@ -344,6 +364,12 @@ async function beginNav(qrId, pose) {
     const rerouted = setRouteFrom(qrId);
     AR.requestAlign(pose);
     S.nav.pos = null;
+    S.nav.fix = { id: qrId, t: performance.now() };
+    (S.nav.skip ||= new Set()).add(qrId);
+    if (S.nav.prompt) hideQrPrompt();
+    $('#hudTitle').textContent = 'Segure o celular apontado para o QR…';
+    $('#hudSub').textContent = 'As setas aparecem em 1–2 s. Depois, levante o celular.';
+    $('#hudIcon').textContent = '⌗';
     if (resuming && prevFloor != null && S.leg && S.leg.floor !== prevFloor) toast(`📍 ${FL(S.leg.floor)}: rota continua daqui`);
     else if (rerouted) toast('Recalculando rota…');
   } else {
@@ -394,7 +420,7 @@ function onXRExit() {
 }
 
 async function onHudScan() {
-  if (AR.incam) { toast('Aponte a câmera para um QR no chão: a posição é corrigida sozinha.'); return; }
+  if (AR.incam) { toast('A leitura é contínua: aponte a câmera para um QR no chão.'); return; }
   $('#hud').classList.add('hidden');
   if (AR.mode === 'xr') {
     await AR.endXR();
@@ -412,6 +438,7 @@ function onScanCancel() {
 }
 
 async function stopNav() {
+  hideQrPrompt();
   $('#hud').classList.add('hidden');
   if (AR.mode === 'xr') { await AR.endXR(); document.body.classList.remove('ar-active'); }
   if (AR.mode === 'fallback') { AR.stopFallback($('#bgVideo')); Cam.stop(); }
@@ -447,35 +474,100 @@ function onPose(m) {
 
   const remaining = Math.max(0, S.route.length - pr.along);
   const ins = instructionAt(leg, pr.along, S.dest.name, { yaw: m.yaw, floorLabel: FL, remaining });
-  const off = pr.off > OFF_ROUTE_M;
+  if (pr.off > OFF_ROUTE_M) nav.offSince ??= now; else nav.offSince = null;
+  const off = nav.offSince != null && now - nav.offSince > OFF_ROUTE_MS;
+  updateQrPrompt(p, leg.floor, now);
   $('#hudIcon').textContent = off ? '!' : ins.icon;
   $('#hudTitle').textContent = off ? 'Você saiu da rota' : ins.title;
   $('#hudSub').textContent = off ? 'Volte para as setas ou leia um QR para recalcular' : ins.sub;
   $('#hudInstr').className = 'instruction' + (off ? ' off' : ins.warn || ins.stairs ? ' warn' : '');
   $('#btnHudScan').classList.toggle('pulse', !!ins.stairs);
   $('#hudRemain').textContent = `${FL(leg.floor)} · ${fmtM(remaining)} restantes`;
-  drawNav($('#navMap'), S.venue, { user: m, floor: leg.floor, leg, along: pr.along, dest: S.dest, hereQr: S.here, labels: true });
+  // Dentro do corredor, o ponto no minimapa encaixa na rota (o ARCore oscila alguns cm).
+  const snap = pr.off < 0.7 ? pointAt(leg.points, pr.along) : null;
+  const user = snap ? { ...m, x: snap[0], z: snap[1] } : m;
+  drawNav($('#navMap'), S.venue, { user, floor: leg.floor, leg, along: pr.along, dest: S.dest, hereQr: S.here, labels: true });
 
   if (DEBUG) {
     $('#debugInfo').classList.remove('hidden');
     $('#debugInfo').textContent =
       `${AR.mode}  x ${m.x.toFixed(2)} z ${m.z.toFixed(2)}\nyaw ${(m.yaw * 180 / Math.PI).toFixed(0)}°  h ${m.height.toFixed(2)} m\nchão: ${AR.floorSrc}  off ${pr.off.toFixed(2)}` +
-      (AR.incam ? `\nincam ${AR.incamStats.frames}/${AR.incamStats.found} flip ${AR.incamStats.flip}` : '');
+      `\núltimo QR: ${nav.fix ? nav.fix.id + ' há ' + ((now - nav.fix.t) / 1000).toFixed(0) + ' s' : '—'}` +
+      (nav.fix?.samples ? ` (${nav.fix.samples} leit., ${nav.fix.dist.toFixed(1)} m)` : '') +
+      (AR.incam ? `\nincam ${AR.incamStats.frames}/${AR.incamStats.found} flip ${AR.incamStats.flip}${AR.incamStats.reject ? ' rej ' + AR.incamStats.reject : ''}` : '');
   }
 }
 
-function onQRInAR(id) {
+// Leitura de QR dentro do AR (contínua). info.first = primeira leitura desta passagem pelo QR;
+// as seguintes só refinam a posição (média das leituras), sem avisos.
+function onQRInAR(id, info = { first: true }) {
   if (!S.nav) return;
+  const nav = S.nav;
+  nav.fix = { id, t: performance.now(), samples: info.samples, dist: info.dist };
+  (nav.skip ||= new Set()).add(id);
+  const prompted = nav.prompt?.id === id;
+  if (prompted) confirmQrPrompt(id);
+  if (!info.first && nav.hasRoute) return;
   $('#localizing').classList.add('hidden');
   const prevFloor = S.leg?.floor;
-  const known = S.here === id && S.route;
+  const known = S.here === id && S.route && nav.hasRoute && S.leg?.ids.includes(id);
   const rerouted = known ? false : setRouteFrom(id);
-  S.nav.qrs.add(id);
+  nav.fix = { id, t: performance.now(), samples: info.samples, dist: info.dist };
+  nav.qrs.add(id);
   updateHudHeader();
   navigator.vibrate?.(50);
   const msg = prevFloor != null && S.leg && S.leg.floor !== prevFloor ? `📍 ${FL(S.leg.floor)}: rota continua daqui`
-    : rerouted ? 'Recalculando rota…' : `📍 ${qrLabel(id)}: posição corrigida`;
-  toast(msg, 1500);
+    : rerouted ? 'Recalculando rota…' : prompted ? null : `✓ ${qrLabel(id)}: posição confirmada`;
+  if (msg) toast(msg, 1500);
+}
+
+/* Aviso "QR por perto": quando a posição estimada chega perto de um QR que não foi lido
+   nesta passagem, pede para apontar a câmera para ele (ou tocar em Ler QR) e confirmar. */
+function updateQrPrompt(p, floor, now) {
+  const nav = S.nav;
+  // skip = QRs já lidos (ou ignorados) nesta passagem; voltam a valer quando você se afasta.
+  nav.skip ||= new Set();
+  for (const id of nav.skip) { const q = S.venue.byId[id]; if (q.floor !== floor || dist(p, [q.x, q.z]) > FAR_QR_M) nav.skip.delete(id); }
+  if (nav.prompt) {
+    const q = S.venue.byId[nav.prompt.id];
+    if (q.floor === floor && dist(p, [q.x, q.z]) <= FAR_QR_M) return;
+    nav.skip.add(q.id);   // passou sem ler: não insiste
+    hideQrPrompt();
+  }
+  let best = null, bd = Infinity;
+  for (const q of S.venue.qrs) {
+    if (q.floor !== floor || nav.skip.has(q.id)) continue;
+    const d = dist(p, [q.x, q.z]);
+    if (d < bd) { bd = d; best = q; }
+  }
+  if (!best || bd > NEAR_QR_M) return;
+  nav.prompt = { id: best.id, t: now };
+  AR.highlightQr(best.id);
+  $('#qrPromptTitle').textContent = `QR ${qrLabel(best.id)} por perto`;
+  $('#qrPromptSub').textContent = AR.incam ? 'Aponte a câmera para ele no chão para confirmar sua posição.' : 'Fique em cima dele e toque em “Ler QR” para confirmar sua posição.';
+  $('#qrPrompt').className = 'qr-prompt';
+  $('#qrPrompt .qp-icon').textContent = '⌗';
+  $('#btnHudScan').classList.add('pulse');
+  navigator.vibrate?.(30);
+}
+
+function hideQrPrompt() {
+  if (S.nav) S.nav.prompt = null;
+  AR.highlightQr(null);
+  $('#qrPrompt').className = 'qr-prompt hidden';
+  $('#btnHudScan').classList.remove('pulse');
+}
+
+function confirmQrPrompt(id) {
+  AR.highlightQr(null);
+  $('#btnHudScan').classList.remove('pulse');
+  $('#qrPromptTitle').textContent = `✓ ${qrLabel(id)}: posição confirmada`;
+  $('#qrPromptSub').textContent = 'Pode seguir as setas.';
+  $('#qrPrompt').className = 'qr-prompt ok';
+  $('#qrPrompt .qp-icon').textContent = '✓';
+  S.nav.prompt = null;
+  clearTimeout(confirmQrPrompt.tm);
+  confirmQrPrompt.tm = setTimeout(() => { if (!S.nav?.prompt) $('#qrPrompt').className = 'qr-prompt hidden'; }, 1800);
 }
 
 async function finish() {

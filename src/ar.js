@@ -4,11 +4,14 @@
    Alinhamento: o grupo `world` está em coordenadas do mapa; cada QR lido define
    rotação (alpha) e translação (tx, tz) entre mapa e o espaço do AR. */
 import * as THREE from 'three';
-import { smoothPath, resample, headingOf } from './geo.js';
+import { smoothPath, resample, headingOf, wrapPi } from './geo.js';
 
 const EYE_HEIGHT = 1.25;     // altura estimada do celular apontado para o chão (m)
 const FALLBACK_EYE = 1.40;
 const ARROW_LIFT = 0.02;
+const BODY_BACK = 0.25;      // o celular fica ~25 cm à frente do corpo quando está em pé
+const QR_MIN_PX = 34;        // lado mínimo do QR na imagem da câmera do AR (px) para confiar na leitura
+const QR_MAX_DIST = 2.8;     // distância horizontal máxima celular → QR (m)
 
 export const AR = {
   mode: null,             // 'xr' | 'fallback' | null
@@ -42,7 +45,7 @@ const grid = new THREE.GridHelper(40, 40, 0x335577, 0x1b2c48);
 grid.visible = false;
 scene.add(grid);
 
-let chevrons = [], pulses = [];
+let chevrons = [], pulses = [], qrMarkers = {}, highlighted = null;
 
 export function mountRenderer(beforeEl) {
   document.body.insertBefore(renderer.domElement, beforeEl);
@@ -114,10 +117,28 @@ function makeQrMarker(q, size) {
   const lb = makeLabel(q.id, '#e2e8f0', 0.45);
   lb.position.set(0, 0.25, 0);
   grp.add(lb);
+  const g = new THREE.RingGeometry(size * 0.9, size * 0.9 + 0.08, 40);
+  g.rotateX(-Math.PI / 2);
+  const ring = new THREE.Mesh(g, basic(0xfacc15, 0.95));
+  ring.position.y = 0.01;
+  ring.visible = false;
+  grp.add(ring);
+  grp.userData = { line, ring };
   grp.position.set(q.x, 0, q.z);
   grp.rotation.y = h;
+  qrMarkers[q.id] = grp;
   return grp;
 }
+
+// Destaca no chão o QR que o app quer que você leia (amarelo, pulsando).
+AR.highlightQr = function (id) {
+  highlighted = id || null;
+  for (const [qid, g] of Object.entries(qrMarkers)) {
+    const on = qid === highlighted;
+    g.userData.ring.visible = on;
+    g.userData.line.material.color.set(on ? 0xfacc15 : 0xe2e8f0);
+  }
+};
 
 function clearWorld() {
   while (world.children.length) {
@@ -127,7 +148,7 @@ function clearWorld() {
       if (n.material) { n.material.map?.dispose(); n.material.dispose(); }
     });
   }
-  chevrons = []; pulses = [];
+  chevrons = []; pulses = []; qrMarkers = {};
 }
 
 /* Desenha no chão um trecho da rota (um andar). opts: { floor, label, final }.
@@ -138,6 +159,7 @@ AR.setRoute = function (venue, leg, opts = {}) {
   const floor = leg?.floor ?? opts.floor;
   AR.floor = floor;
   venue.qrs.filter(q => floor == null || q.floor === floor).forEach(q => world.add(makeQrMarker(q, venue.qrSizeM || 0.15)));
+  AR.highlightQr(highlighted);
   if (!leg) return;
   const pts = smoothPath(leg.points, 0.8);
   if (pts.length > 1) {
@@ -178,10 +200,14 @@ function animateRoute(t) {
   }
   const s = 1 + 0.2 * Math.sin(t * 3);
   pulses.forEach(p => p.scale.set(s, 1, s));
+  if (highlighted && qrMarkers[highlighted]) {
+    const r = qrMarkers[highlighted].userData.ring, k = 1 + 0.25 * Math.sin(t * 6);
+    r.scale.set(k, 1, k);
+  }
 }
 
 /* ---------------------------- ALINHAMENTO --------------------------- */
-const _v = new THREE.Vector3(), _q = new THREE.Quaternion();
+const _v = new THREE.Vector3(), _f = new THREE.Vector3(), _q = new THREE.Quaternion();
 
 // yaw no padrão do mapa (0 = -z, + = esquerda). Celular apontado para o chão: usa o topo do aparelho.
 function yawFromQuat(q) {
@@ -222,7 +248,7 @@ AR.markPose = function () {
 };
 
 /* ------------------------------ WebXR ------------------------------- */
-let xrFrames = 0, hitSource = null;
+let xrFrames = 0, hitSource = null, steady = 0, prevYaw = 0;
 
 AR.isXRSupported = async function () {
   try { return !!(navigator.xr && await navigator.xr.isSessionSupported('immersive-ar')); }
@@ -237,7 +263,8 @@ AR.startXR = async function ({ overlay, incam }) {
   });
   AR.session = session;
   AR.mode = 'xr';
-  xrFrames = 0;
+  xrFrames = 0; steady = 0;
+  qrFix = { id: null, samples: [] };
   AR.floorY = null; AR.floorSrc = null;
   session.addEventListener('end', onXREnd);
   renderer.xr.setReferenceSpaceType('local');
@@ -289,6 +316,9 @@ function updateFloor(frame, ref, vp, t) {
 
 /* ----------------- QR dentro do AR (camera-access, experimental) ----------------- */
 let camBinding = null, camGL = null, lastCamScan = 0, lastQrAlign = { id: null, t: 0 };
+// Leituras recentes do mesmo QR (coordenadas do AR). O QR não se mexe: a média ponderada
+// (mais peso para leituras de perto) fica mais precisa que uma leitura só.
+let qrFix = { id: null, samples: [] };
 
 function setupCamGL(gl, w, h) {
   if (camGL && camGL.w === w && camGL.h === h) return camGL;
@@ -327,7 +357,7 @@ function camScan(frame, pose, t) {
     camBinding ||= new XRWebGLBinding(AR.session, gl);
     const camTex = camBinding.getCameraImage(view.camera);
     if (!camTex) return;
-    const w = 540, h = Math.round(540 * view.camera.height / view.camera.width);
+    const w = 640, h = Math.round(640 * view.camera.height / view.camera.width);
     const C = setupCamGL(gl, w, h);
     gl.bindFramebuffer(gl.FRAMEBUFFER, C.fbo);
     gl.viewport(0, 0, w, h);
@@ -372,13 +402,17 @@ function alignFromCameraQR(code, view, w, h, t) {
     q = AR.venue.byId[id];
     if (!q?.qr) return;
   }
-  if (lastQrAlign.id === id && t - lastQrAlign.t < 1200) return;
+  if (AR.mapping && lastQrAlign.id === id && t - lastQrAlign.t < 1200) return;
+  const L = code.location;
+  const px = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const sidePx = (px(L.topLeftCorner, L.topRightCorner) + px(L.topRightCorner, L.bottomRightCorner) +
+    px(L.bottomRightCorner, L.bottomLeftCorner) + px(L.bottomLeftCorner, L.topLeftCorner)) / 4;
+  if (sidePx < QR_MIN_PX) { AR.incamStats.reject = 'pequeno'; return; }
 
   _invP.fromArray(view.projectionMatrix).invert();
   _M.fromArray(view.transform.matrix);
   _o.setFromMatrixPosition(_M);
   const floor = AR.floorY ?? (_o.y - EYE_HEIGHT);
-  const L = code.location;
   const pts = [L.topLeftCorner, L.topRightCorner, L.bottomRightCorner, L.bottomLeftCorner].map(c => {
     _d.set((c.x + 0.5) / w * 2 - 1, 1 - (c.y + 0.5) / h * 2, 0.5).applyMatrix4(_invP).transformDirection(_M);
     if (_d.y > -0.05) return null;
@@ -396,11 +430,23 @@ function alignFromCameraQR(code, view, w, h, t) {
   AR.floorSrc = 'qr';
   const cx = (P[0][0] + P[1][0] + P[2][0] + P[3][0]) / 4, cz = (P[0][1] + P[1][1] + P[2][1] + P[3][1]) / 4;
   const ux = (P[0][0] + P[1][0] - P[2][0] - P[3][0]) / 2, uz = (P[0][1] + P[1][1] - P[2][1] - P[3][1]) / 2;
+  const d = Math.hypot(cx - _o.x, cz - _o.z);
+  if (d > QR_MAX_DIST) { AR.incamStats.reject = 'longe'; return; }
+  AR.incamStats.reject = null;
   lastQrAlign = { id, t };
   if (AR.mapping) { AR.onQRWorld?.({ qrVenue, id, x: cx, z: cz, heading: headingOf(ux, uz), source: 'camera' }); return; }
-  align(cx, cz, headingOf(ux, uz), q.x, q.z, (q.headingDeg || 0) * Math.PI / 180);
+
+  // Funde com as leituras recentes do mesmo QR (até 8, últimos 6 s).
+  if (qrFix.id !== id) qrFix = { id, samples: [] };
+  const first = !qrFix.samples.length || t - qrFix.samples[qrFix.samples.length - 1].t > 6000;
+  if (first) qrFix.samples = [];
+  qrFix.samples.push({ x: cx, z: cz, yaw: headingOf(ux, uz), w: 1 / Math.max(0.5, d) ** 2, t });
+  if (qrFix.samples.length > 8) qrFix.samples.shift();
+  let W = 0, X = 0, Z = 0, sn = 0, cs = 0;
+  for (const s of qrFix.samples) { W += s.w; X += s.x * s.w; Z += s.z * s.w; sn += Math.sin(s.yaw) * s.w; cs += Math.cos(s.yaw) * s.w; }
+  align(X / W, Z / W, Math.atan2(sn, cs), q.x, q.z, (q.headingDeg || 0) * Math.PI / 180);
   AR.pendingAlign = null;
-  AR.onQR?.(q.id);
+  AR.onQR?.(q.id, { first, samples: qrFix.samples.length, dist: d, sidePx });
 }
 
 /* ------------------------- MODO COMPATÍVEL --------------------------- */
@@ -552,7 +598,10 @@ renderer.setAnimationLoop((t, frame) => {
     _q.set(vq.x, vq.y, vq.z, vq.w);
     const wyaw = yawFromQuat(_q);
     AR.lastViewer = { x: vp.x, y: vp.y, z: vp.z, yaw: wyaw, t };
-    if (AR.pendingAlign && (AR.mode === 'fallback' || xrFrames > 5)) {
+    // Alinhamento vindo do leitor (antes do AR): espera o ARCore estabilizar e o celular ficar parado.
+    steady = Math.abs(wrapPi(wyaw - prevYaw)) < 0.012 ? steady + 1 : 0;
+    prevYaw = wyaw;
+    if (AR.pendingAlign && (AR.mode === 'fallback' || (xrFrames > 30 && steady > 12) || xrFrames > 150)) {
       if (AR.floorY == null) { AR.floorY = vp.y - EYE_HEIGHT; AR.floorSrc = 'estimate'; }
       const p = AR.pendingAlign;
       align(vp.x, vp.z, wyaw, p.x, p.z, p.yaw);
@@ -560,7 +609,10 @@ renderer.setAnimationLoop((t, frame) => {
     }
     if (AR.aligned) {
       world.position.y = AR.floorY ?? 0;
-      const [mx, mz] = worldToMap(vp.x, vp.z);
+      // Posição do corpo: recua na direção da câmera (zero com o celular apontado para o chão).
+      const back = AR.mode === 'xr' ? BODY_BACK : 0;
+      _f.set(0, 0, -1).applyQuaternion(_q);
+      const [mx, mz] = worldToMap(vp.x - _f.x * back, vp.z - _f.z * back);
       AR.onPose?.({ x: mx, z: mz, yaw: wyaw - AR.alpha, height: vp.y - (AR.floorY ?? 0) });
     }
   }
