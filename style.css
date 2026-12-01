@@ -230,6 +230,24 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0; letter-spacing: -.3px; }
 @keyframes qpIn { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 @keyframes qpPulse { 50% { transform: scale(1.12); } }
 
+.ar-aim { position: absolute; inset: 0; pointer-events: none; }
+/* centrado na tela (= centro da câmera), do tamanho do recorte com zoom (metade da largura da imagem) */
+.aim-box {
+  position: absolute; left: 25vw; top: calc(50% - 25vw);
+  width: 50vw; aspect-ratio: 1; border-radius: 18px;
+  border: 3px solid rgba(250,204,21,.95); box-shadow: 0 0 0 9999px rgba(0,0,0,.18);
+  animation: aimPulse 1.2s ease-in-out infinite;
+}
+.ar-aim.ok .aim-box { border-color: #22c55e; animation: none; }
+.aim-text {
+  position: absolute; left: 50%; top: calc(50% + 25vw + 14px); transform: translateX(-50%);
+  display: grid; gap: 2px; text-align: center; max-width: 80vw;
+  padding: 8px 14px; border-radius: 14px; background: rgba(11,18,32,.82);
+}
+.aim-text b { font-size: 16px; }
+.aim-text span { font-size: 13px; color: #cbd5e1; }
+@keyframes aimPulse { 50% { transform: scale(1.04); } }
+
 .localizing {
   position: absolute; left: 24px; right: 24px; top: 50%; transform: translateY(-30%);
   display: grid; justify-items: center; gap: 6px; text-align: center;

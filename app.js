@@ -15,6 +15,7 @@ import { KIT, KIT_IDS, loadMapped, upsertMapped, deleteMapped, metaOf, buildVenu
 
 const params = new URLSearchParams(location.search);
 const DEBUG = params.has('debug');
+const QR_OVERRIDE = +params.get('qr') > 0 ? +params.get('qr') / 100 : null;   // ?qr=22 → QR de 22 cm (ex.: tela do tablet)
 const ARRIVE_M = 0.7, OFF_ROUTE_M = 1.5, WALK_SPEED = 0.9;
 const OFF_ROUTE_MS = 2000;            // só avisa "saiu da rota" depois de 2 s fora
 const NEAR_QR_M = 1.3, FAR_QR_M = 2.6; // pede para ler o QR ao chegar perto; esquece ao se afastar
@@ -282,7 +283,7 @@ function onScanFrame(r) {
   if (p.venue !== S.venue.id && p.venue !== S.venue.qrVenue) { $('#scanStatus').textContent = 'Este QR é de outro local.'; return; }
   const q = S.venue.byId[p.id];
   if (!q?.qr) { $('#scanStatus').textContent = `QR ${p.id} não está no mapa deste local.`; return; }
-  const pose = poseFromCorners(r.corners, r.w, r.h, q, S.venue.qrSizeM || 0.15);
+  const pose = poseFromCorners(r.corners, r.w, r.h, q, QR_OVERRIDE || S.venue.qrSizeM || 0.15);
   lockScan(q.id, pose);
   if (DEBUG) {
     $('#scanDebug').classList.remove('hidden');
@@ -424,9 +425,10 @@ function onXRExit() {
 /* Ler QR sem sair do AR (camera-access): procura por alguns segundos com a mira na tela. */
 function startArScan(ms = 12000) {
   AR.scanNow(ms);
-  $('#locTitle').textContent = S.nav?.hasRoute ? 'Procurando QR…' : 'Aponte a câmera para um QR no chão';
-  $('#locSub').textContent = 'Fique perto dele e aponte o celular de cima, com o QR inteiro na tela.';
-  $('#localizing').classList.remove('hidden');
+  $('#aimTitle').textContent = S.nav?.hasRoute ? 'Procurando QR…' : 'Leia um QR do chão para começar';
+  $('#aimSub').textContent = 'Coloque o QR dentro do quadrado (a ~1 m, celular inclinado para baixo).';
+  $('#localizing').classList.add('hidden');
+  $('#arAim').className = 'ar-aim';
   $('#btnHudScan').textContent = '✕ Parar leitura';
   $('#btnHudScan').classList.remove('pulse');
 }
@@ -437,7 +439,7 @@ function endArScan(state) {
     if (!S.nav?.hasRoute) { startArScan(10 * 60000); return; }
     toast('Não achei o QR. Chegue mais perto e aponte o celular para ele, de cima.', 2600);
   }
-  if (S.nav?.hasRoute) $('#localizing').classList.add('hidden');
+  if (S.nav?.hasRoute) $('#arAim').className = 'ar-aim hidden';
 }
 
 async function onHudScan() {
@@ -465,6 +467,7 @@ function onScanCancel() {
 async function stopNav() {
   hideQrPrompt();
   AR.stopScan();
+  $('#arAim').className = 'ar-aim hidden';
   $('#btnHudScan').textContent = '⌗ Ler QR';
   $('#hud').classList.add('hidden');
   if (AR.mode === 'xr') { await AR.endXR(); document.body.classList.remove('ar-active'); }
@@ -522,7 +525,7 @@ function onPose(m) {
       `\núltimo QR: ${nav.fix ? nav.fix.id + ' há ' + ((now - nav.fix.t) / 1000).toFixed(0) + ' s' : '—'}` +
       (nav.fix && S.venue.byId[nav.fix.id] ? `\nrégua: ${dist(p, [S.venue.byId[nav.fix.id].x, S.venue.byId[nav.fix.id].z]).toFixed(2)} m do ${nav.fix.id}` : '') +
       (nav.fix?.samples ? ` (${nav.fix.samples} leit., ${nav.fix.dist.toFixed(1)} m)` : '') +
-      (AR.incam ? `\nincam ${AR.incamStats.frames}/${AR.incamStats.found} flip ${AR.incamStats.flip}${AR.incamStats.reject ? ' rej ' + AR.incamStats.reject : ''}` : '');
+      (AR.incam ? `\nincam ${AR.incamStats.frames}/${AR.incamStats.found} flip ${AR.incamStats.flip} zoom ${AR.incamStats.zoom ?? '-'} QR ${AR.incamStats.sizeM ? (AR.incamStats.sizeM * 100).toFixed(0) + ' cm' : '-'}${AR.incamStats.reject ? ' rej ' + AR.incamStats.reject : ''}` : '');
   }
 }
 
@@ -535,7 +538,7 @@ function onQRInAR(id, info = { first: true }) {
   (nav.skip ||= new Set()).add(id);
   const prompted = nav.prompt?.id === id;
   if (prompted) confirmQrPrompt(id);
-  if (AR.scanning) { $('#locTitle').textContent = `✓ ${qrLabel(id)}`; $('#locSub').textContent = 'Segure só mais um instante…'; }
+  if (AR.scanning) { $('#arAim').className = 'ar-aim ok'; $('#aimTitle').textContent = `✓ ${qrLabel(id)}`; $('#aimSub').textContent = 'Segure só mais um instante…'; }
   if (!info.first && nav.hasRoute) return;
   if (!AR.scanning) $('#localizing').classList.add('hidden');
   const prevFloor = S.leg?.floor;
@@ -858,6 +861,7 @@ function exportVenue(id) {
 async function init() {
   mountRenderer($('#overlay'));
   AR.debug = DEBUG;
+  AR.qrOverride = QR_OVERRIDE;
   AR.onPose = m => (S.map ? onMapPose(m) : onPose(m));
   AR.onQR = onQRInAR;
   AR.onScanState = endArScan;

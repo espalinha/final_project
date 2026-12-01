@@ -10,7 +10,8 @@ const EYE_HEIGHT = 1.25;     // altura estimada do celular apontado para o chão
 const FALLBACK_EYE = 1.40;
 const ARROW_LIFT = 0.02;
 const BODY_BACK = 0.25;      // o celular fica ~25 cm à frente do corpo quando está em pé
-const QR_MIN_PX = 34;        // lado mínimo do QR na imagem da câmera do AR (px) para confiar na leitura
+const QR_MIN_PX = 24;        // lado mínimo do QR na imagem analisada (px) para confiar na leitura
+const SCAN_ZOOMS = [0.5, 1]; // leitura pelo botão alterna: centro da imagem (2× zoom, QR pequeno/longe) e imagem inteira
 const QR_MAX_DIST = 2.8;     // distância horizontal máxima celular → QR (m)
 
 export const AR = {
@@ -24,7 +25,7 @@ export const AR = {
   autoScan: false,        // leitura automática o tempo todo (desligada: a leitura é pelo botão, AR.scanNow)
   scanning: false,        // leitura pelo botão em andamento
   onScanState: null,      // ('found' | 'timeout') => void
-  mapping: false, qrSizeM: 0.15,      // modo coleta: QRs vistos viram pontos (onQRWorld), sem alinhar
+  mapping: false, qrSizeM: 0.15, qrOverride: null,   // qrOverride: lado do QR em uso (m), ex.: ?qr=22 para 22 cm      // modo coleta: QRs vistos viram pontos (onQRWorld), sem alinhar
   lastViewer: null, lastHit: null,    // pose do celular e último ponto do hit-test (coordenadas do AR)
   onPose: null, onQR: null, onQRWorld: null, onEnd: null,
   debug: false,
@@ -313,7 +314,6 @@ function updateFloor(frame, ref, vp, t) {
   const y = p.transform.position.y;
   if (_v.y < 0.9 || y > vp.y - 0.5) return;
   AR.lastHit = { x: p.transform.position.x, y, z: p.transform.position.z, t };
-  if (AR.floorSrc === 'qr') return;
   if (AR.floorSrc !== 'hit') { AR.floorY = y; AR.floorSrc = 'hit'; }
   else AR.floorY += (y - AR.floorY) * 0.1;
 }
@@ -333,11 +333,13 @@ AR.scanNow = function (ms = 12000) {
 AR.stopScan = function () { scanUntil = 0; scanStopAt = 0; AR.scanning = false; };
 
 function setupCamGL(gl, w, h) {
-  if (camGL && camGL.w === w && camGL.h === h) return camGL;
+  const key = w + 'x' + h;
+  camGL ||= {};
+  if (camGL[key]) return camGL[key];
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
   const prog = gl.createProgram();
   gl.attachShader(prog, sh(gl.VERTEX_SHADER, '#version 300 es\nin vec2 p; out vec2 uv; void main(){ uv = p*0.5+0.5; gl_Position = vec4(p,0.,1.); }'));
-  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float; in vec2 uv; uniform sampler2D t; uniform float f; out vec4 o; void main(){ o = texture(t, vec2(uv.x, f > 0.5 ? 1.0 - uv.y : uv.y)); }'));
+  gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float; in vec2 uv; uniform sampler2D t; uniform float f; uniform float z; out vec4 o; void main(){ vec2 c = 0.5 + (uv - 0.5) * z; o = texture(t, vec2(c.x, f > 0.5 ? 1.0 - c.y : c.y)); }'));
   gl.linkProgram(prog);
   const vao = gl.createVertexArray();
   gl.bindVertexArray(vao);
@@ -355,9 +357,8 @@ function setupCamGL(gl, w, h) {
   const fbo = gl.createFramebuffer();
   gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
   gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-  if (camGL) { gl.deleteFramebuffer(camGL.fbo); gl.deleteTexture(camGL.tex); gl.deleteProgram(camGL.prog); gl.deleteVertexArray(camGL.vao); gl.deleteBuffer(camGL.vbo); }
-  camGL = { w, h, prog, vao, vbo, tex, fbo, uT: gl.getUniformLocation(prog, 't'), uF: gl.getUniformLocation(prog, 'f') };
-  return camGL;
+  camGL[key] = { w, h, prog, vao, vbo, tex, fbo, uT: gl.getUniformLocation(prog, 't'), uF: gl.getUniformLocation(prog, 'f'), uZ: gl.getUniformLocation(prog, 'z') };
+  return camGL[key];
 }
 
 function camScan(frame, pose, t) {
@@ -379,7 +380,11 @@ function camScan(frame, pose, t) {
     camBinding ||= new XRWebGLBinding(AR.session, gl);
     const camTex = camBinding.getCameraImage(view.camera);
     if (!camTex) return;
-    const w = Math.min(manual ? 800 : 560, view.camera.width), h = Math.round(w * view.camera.height / view.camera.width);
+    // Recorte central na resolução original da câmera (zoom) ou a imagem inteira, no máximo ~1000 px.
+    const zoom = manual ? SCAN_ZOOMS[Math.floor(AR.incamStats.frames / 2) % SCAN_ZOOMS.length] : 1;
+    let w = Math.round(view.camera.width * zoom), h = Math.round(view.camera.height * zoom);
+    const cap = (manual ? 1000 : 600) / Math.max(w, h);
+    if (cap < 1) { w = Math.round(w * cap); h = Math.round(h * cap); }
     const C = setupCamGL(gl, w, h);
     // Não sabemos de antemão se a textura vem de cabeça para baixo: alterna até achar e memoriza.
     const flip = AR.incamStats.flip ?? (AR.incamStats.frames % 2 === 0);
@@ -388,7 +393,7 @@ function camScan(frame, pose, t) {
     gl.disable(gl.DEPTH_TEST); gl.disable(gl.BLEND); gl.disable(gl.CULL_FACE); gl.disable(gl.SCISSOR_TEST);
     gl.colorMask(true, true, true, true);
     gl.useProgram(C.prog); gl.bindVertexArray(C.vao);
-    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, camTex); gl.uniform1i(C.uT, 0); gl.uniform1f(C.uF, flip ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, camTex); gl.uniform1i(C.uT, 0); gl.uniform1f(C.uF, flip ? 1 : 0); gl.uniform1f(C.uZ, zoom);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     const px = new Uint8Array(w * h * 4);
     gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, px);
@@ -397,7 +402,7 @@ function camScan(frame, pose, t) {
     AR.incamStats.frames++;
     // guarda as matrizes da câmera deste quadro: a resposta chega depois, com o celular já em outro lugar
     const job = ++qrJob;
-    qrJobs.set(job, { w, h, flip, manual, view: { projectionMatrix: Float32Array.from(view.projectionMatrix), transform: { matrix: Float32Array.from(view.transform.matrix) } } });
+    qrJobs.set(job, { w, h, flip, manual, zoom, view: { projectionMatrix: Float32Array.from(view.projectionMatrix), transform: { matrix: Float32Array.from(view.transform.matrix) } } });
     qrBusy = now;
     qrWorker.postMessage({ job, buf: px.buffer, w, h }, [px.buffer]);
   } catch (e) {
@@ -419,7 +424,8 @@ function getQrWorker() {
       AR.incamStats.flip = j.flip;
       AR.incamStats.found++;
       const now = performance.now();
-      if (alignFromCameraQR(data.code, j.view, j.w, j.h, now) && j.manual && AR.scanning && !scanStopAt) scanStopAt = now + 700;
+      AR.incamStats.zoom = j.zoom;
+      if (alignFromCameraQR(data.code, j.view, j.w, j.h, now, j.zoom) && j.manual && AR.scanning && !scanStopAt) scanStopAt = now + 700;
     };
     qrWorker.onerror = e => { console.warn('qrworker', e.message); qrBusy = 0; };
   } catch (e) { console.warn('Worker indisponível', e); qrWorker = null; }
@@ -428,7 +434,7 @@ function getQrWorker() {
 
 const _invP = new THREE.Matrix4(), _M = new THREE.Matrix4(), _o = new THREE.Vector3(), _d = new THREE.Vector3();
 
-function alignFromCameraQR(code, view, w, h, t) {
+function alignFromCameraQR(code, view, w, h, t, zoom = 1) {
   const m = String(code.data).trim().match(/^MOVAR:([\w-]+):([\w-]+)$/i);
   if (!m) return;
   const qrVenue = m[1], id = m[2].toUpperCase();
@@ -443,14 +449,14 @@ function alignFromCameraQR(code, view, w, h, t) {
   const px = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
   const sidePx = (px(L.topLeftCorner, L.topRightCorner) + px(L.topRightCorner, L.bottomRightCorner) +
     px(L.bottomRightCorner, L.bottomLeftCorner) + px(L.bottomLeftCorner, L.topLeftCorner)) / 4;
-  if (sidePx < QR_MIN_PX * w / 640) { AR.incamStats.reject = 'pequeno'; return; }
+  if (sidePx < QR_MIN_PX) { AR.incamStats.reject = 'pequeno'; return; }
 
   _invP.fromArray(view.projectionMatrix).invert();
   _M.fromArray(view.transform.matrix);
   _o.setFromMatrixPosition(_M);
   const floor = AR.floorY ?? (_o.y - EYE_HEIGHT);
   const pts = [L.topLeftCorner, L.topRightCorner, L.bottomRightCorner, L.bottomLeftCorner].map(c => {
-    _d.set((c.x + 0.5) / w * 2 - 1, 1 - (c.y + 0.5) / h * 2, 0.5).applyMatrix4(_invP).transformDirection(_M);
+    _d.set(((c.x + 0.5) / w * 2 - 1) * zoom, (1 - (c.y + 0.5) / h * 2) * zoom, 0.5).applyMatrix4(_invP).transformDirection(_M);
     if (_d.y > -0.05) return null;
     const k = (floor - _o.y) / _d.y;
     return [_o.x + _d.x * k, _o.z + _d.z * k];
@@ -458,12 +464,20 @@ function alignFromCameraQR(code, view, w, h, t) {
   if (pts.some(p => !p)) return;
   const e = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
   const size = (e(pts[0], pts[1]) + e(pts[1], pts[2]) + e(pts[2], pts[3]) + e(pts[3], pts[0])) / 4;
-  // O tamanho conhecido do QR corrige a altura do chão (tudo escala com a altura do celular).
-  const ratio = (AR.venue?.qrSizeM || AR.qrSizeM || 0.15) / size;
-  if (ratio < 0.4 || ratio > 2.5) return;
+  AR.incamStats.sizeM = size;
+  let ratio = 1;
+  if (AR.floorSrc === 'hit') {
+    // Chão detectado pelo ARCore: confiável. Não corrige pelo tamanho, então o QR pode ter
+    // qualquer tamanho (ex.: na tela de um tablet); só descarta medidas absurdas.
+    if (size < 0.05 || size > 0.6) { AR.incamStats.reject = 'tamanho'; return; }
+  } else {
+    // Sem chão do ARCore ainda: o tamanho conhecido do QR corrige a altura (tudo escala com ela).
+    ratio = (AR.qrOverride || AR.venue?.qrSizeM || AR.qrSizeM || 0.15) / size;
+    if (ratio < 0.4 || ratio > 2.5) { AR.incamStats.reject = 'tamanho'; return; }
+    AR.floorY = _o.y - (_o.y - floor) * ratio;
+    AR.floorSrc = 'qr';
+  }
   const P = pts.map(([x, z]) => [_o.x + (x - _o.x) * ratio, _o.z + (z - _o.z) * ratio]);
-  AR.floorY = _o.y - (_o.y - floor) * ratio;
-  AR.floorSrc = 'qr';
   const cx = (P[0][0] + P[1][0] + P[2][0] + P[3][0]) / 4, cz = (P[0][1] + P[1][1] + P[2][1] + P[3][1]) / 4;
   const ux = (P[0][0] + P[1][0] - P[2][0] - P[3][0]) / 2, uz = (P[0][1] + P[1][1] - P[2][1] - P[3][1]) / 2;
   const d = Math.hypot(cx - _o.x, cz - _o.z);
